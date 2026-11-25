@@ -11,6 +11,7 @@ from cwltool.context import LoadingContext, RuntimeContext
 from cwltool.cuda import cuda_version_and_device_count
 from cwltool.errors import WorkflowException
 from cwltool.job import CommandLineJob
+from cwltool.docker import DockerCommandLineJob, PodmanCommandLineJob
 from cwltool.load_tool import load_tool
 from cwltool.main import main
 from cwltool.process import use_custom_schema
@@ -19,11 +20,11 @@ from cwltool.update import INTERNAL_VERSION
 
 from .util import get_data, needs_docker, needs_singularity_3_or_newer
 
-cuda_version = cuda_version_and_device_count()
+cuda_version, _ = cuda_version_and_device_count()
 
 
 @needs_docker
-@pytest.mark.skipif(cuda_version[0] == "", reason="nvidia-smi required for CUDA not detected")
+@pytest.mark.skipif(cuda_version == "", reason="nvidia-smi required for CUDA not detected")
 def test_cuda_docker() -> None:
     params = [
         "--enable-ext",
@@ -33,7 +34,7 @@ def test_cuda_docker() -> None:
 
 
 @needs_singularity_3_or_newer
-@pytest.mark.skipif(cuda_version[0] == "", reason="nvidia-smi required for CUDA not detected")
+@pytest.mark.skipif(cuda_version == "", reason="nvidia-smi required for CUDA not detected")
 def test_cuda_singularity() -> None:
     params = [
         "--enable-ext",
@@ -43,7 +44,7 @@ def test_cuda_singularity() -> None:
     assert main(params) == 0
 
 
-@pytest.mark.skipif(cuda_version[0] == "", reason="nvidia-smi required for CUDA not detected")
+@pytest.mark.skipif(cuda_version == "", reason="nvidia-smi required for CUDA not detected")
 def test_cuda_no_container() -> None:
     params = [
         "--enable-ext",
@@ -52,7 +53,7 @@ def test_cuda_no_container() -> None:
     assert main(params) == 0
 
 
-@pytest.mark.skipif(cuda_version[0] == "", reason="nvidia-smi required for CUDA not detected")
+@pytest.mark.skipif(cuda_version == "", reason="nvidia-smi required for CUDA not detected")
 def test_cuda_cc_list() -> None:
     params = [
         "--enable-ext",
@@ -61,7 +62,7 @@ def test_cuda_cc_list() -> None:
     assert main(params) == 0
 
 
-def _makebuilder(cudaReq: CWLObjectType) -> Builder:
+def _makebuilder(cudaReq: CWLObjectType, cudaCount: int = 1) -> Builder:
     return Builder(
         {},
         [],
@@ -70,7 +71,7 @@ def _makebuilder(cudaReq: CWLObjectType) -> Builder:
         schema.Names(),
         [cudaReq],
         [],
-        {"cudaDeviceCount": 1},
+        {"cudaDeviceCount": cudaCount},
         None,
         None,
         StdFsAccess,
@@ -87,6 +88,58 @@ def _makebuilder(cudaReq: CWLObjectType) -> Builder:
         INTERNAL_VERSION,
         "docker",
     )
+
+
+def test_cuda_docker_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cwltool import docker
+
+    monkeypatch.setattr(docker, "docker_is_podman", lambda: False)
+    runtime_context = RuntimeContext({})
+    cudaReq: CWLObjectType = {
+        "class": "http://commonwl.org/cwltool#CUDARequirement",
+        "cudaVersionMin": "1.0",
+        "cudaComputeCapability": "1.0",
+    }
+    builder = _makebuilder(cudaReq)
+    job = DockerCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
+    runtime, cidfile_path = job.create_runtime({}, runtime_context)
+    assert "--gpus" in runtime
+    assert '"device=0"' in runtime
+
+    builder = _makebuilder(cudaReq, 3)
+    job = DockerCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
+    runtime, cidfile_path = job.create_runtime({}, runtime_context)
+    assert "--gpus" in runtime
+    assert '"device=0,1,2"' in runtime
+
+
+def test_cuda_podman_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cwltool import docker
+
+    monkeypatch.setattr(docker, "docker_is_podman", lambda: True)
+    runtime_context = RuntimeContext({})
+    cudaReq: CWLObjectType = {
+        "class": "http://commonwl.org/cwltool#CUDARequirement",
+        "cudaVersionMin": "1.0",
+        "cudaComputeCapability": "1.0",
+    }
+    builder = _makebuilder(cudaReq)
+    job = DockerCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
+    runtime, cidfile_path = job.create_runtime({}, runtime_context)
+    assert "--device=nvidia.com/gpu=0" in runtime
+
+    builder = _makebuilder(cudaReq, 3)
+    job = DockerCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
+    runtime, cidfile_path = job.create_runtime({}, runtime_context)
+    assert "--device=nvidia.com/gpu=0" in runtime
+    assert "--device=nvidia.com/gpu=1" in runtime
+    assert "--device=nvidia.com/gpu=2" in runtime
+
+    monkeypatch.setattr(docker, "docker_is_podman", lambda: False)
+    runtime_context = RuntimeContext({"podman": True})
+    job = PodmanCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
+    runtime, cidfile_path = job.create_runtime({}, runtime_context)
+    assert "--device=nvidia.com/gpu=0" in runtime
 
 
 @mock.patch("subprocess.check_output")
