@@ -3,7 +3,7 @@ import os
 import pickle
 import sys
 import urllib
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from pathlib import Path
 from typing import IO, Any, cast
 
@@ -698,7 +698,7 @@ def check_prov(
             # but in separate file
     if nested:
         # Find some cwlprov.nt the nested workflow is described in
-        prov_ids = set(g.objects(predicate=PROV.has_provenance))
+        prov_ids = set(cast(Iterable[URIRef], g.objects(predicate=PROV.has_provenance)))
         # FIXME: The above is a bit naive and does not check the subject is
         # one of the steps -- OK for now as this is the only case of prov:has_provenance
         assert prov_ids, "Could not find prov:has_provenance from nested workflow"
