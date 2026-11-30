@@ -38,7 +38,7 @@ class CWLViewer:
         """Create a viewer object based on the rdf description of the workflow."""
         self._dot_graph: pydot.Graph = CWLViewer._init_dot_graph()
         self._rdf_graph: rdflib.graph.Graph = self._load_cwl_graph(rdf_description)
-        self._root_graph_uri: str = self._get_root_graph_uri()
+        self._root_graph_uri = self._get_root_graph_uri()
         self._set_inner_edges()
         self._set_input_edges()
         self._set_output_edges()
