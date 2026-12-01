@@ -1244,7 +1244,7 @@ def main(
 
         except ValidationException as exc:
             _logger.error("Tool definition failed validation:\n%s", str(exc), exc_info=args.debug)
-            return 1
+            return 34
         except (RuntimeError, WorkflowException) as exc:
             _logger.error(
                 "Tool definition failed initialization:\n%s",
@@ -1411,7 +1411,7 @@ def main(
 
         except ValidationException as exc:
             _logger.error("Input object failed validation:\n%s", str(exc), exc_info=args.debug)
-            return 1
+            return 34
         except UnsupportedRequirement as exc:
             _logger.error(
                 "Workflow or tool uses unsupported feature:\n%s",
