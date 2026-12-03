@@ -401,7 +401,9 @@ class DockerCommandLineJob(ContainerCommandLineJob):
                 # No longer necessary with Podman 5, but Podman 4 is still in Ubuntu LTS
                 runtime.append("--device=nvidia.com/gpu=all")
             else:
-                runtime.append("--gpus=" + str(self.builder.resources["cudaDeviceCount"]))
+                # Exposing all GPUs doesn't imply using all GPUs, and the syntax of --gpus
+                # is not at all compatible with cudaDeviceCount
+                runtime.append("--gpus=all")
 
         cidfile_path: str | None = None
         # add parameters to docker to write a container ID file
