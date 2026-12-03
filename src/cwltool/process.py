@@ -230,21 +230,70 @@ def shortname(inputid: str) -> str:
         return d.fragment.split("/")[-1]
     return d.path.split("/")[-1]
 
-
+# TODO: Need to adapt stage_func to accept a writable flag so we can use it to collect the read-only and writable mounts.
 def stage_files(
     pathmapper: PathMapper,
     stage_func: Callable[[str, str], None] | None = None,
     ignore_writable: bool = False,
-    symlink: bool = True,
+    recursive: bool = False,
     secret_store: SecretStore | None = None,
-    fix_conflicts: bool = False,
+    fix_conflicts: bool = False, 
+    target_vfs: Callable[[str], str] = lambda x: x,
+    temp_resolved_for_target: Callable[[str], str] = lambda x: x,
+    in_place_update: bool = False,
 ) -> None:
     """
     Link or copy files to their targets. Create them as needed.
 
-    :raises WorkflowException: if there is a file staging conflict
+    Stage PathMapper File and Directory entry targets, pointing to PathMapper
+    entry resolved values, for the PathMapper's items.
+
+    Responsible for creating writable copies for WritableFile and
+    WritableDirectory, and creating files for CreateFile and
+    CreateWritableFile.
+
+    :param stage_func: Function to call to stage a resolved path to a target
+        path. Receives untranslated target paths. If not provided, symlinks are
+        created.
+
+    :param recursive: If set, process children of PathMapper entries. By
+        default, the PathMapper is asked to exclude children.
+
+    :param fix_conflicts: If set, fix target path collisions and update the
+        PathMapper.
+
+    :param target_vfs: Translate all filesystem accesses to target paths
+        through this function. Untranslated paths will be passed to stage_func.
+
+    :param temp_resolved_for_target: Function to get a resolved path to create
+        a file or directory at for a given target path. The result may be the same
+        as the target_vfs result for the target path, and will be updated into
+        the PathMapper as the new resolved path.
+
+    :param in_place_update: If True use originals instead of writable copies
+        for WritableFile and WritableDirectory.
+
+    :raises WorkflowException: if there is a file staging conflict that is not
+        fixed.
     """
-    items = pathmapper.items() if not symlink else pathmapper.items_exclude_children()
+
+    def stage_symlink(resolved: str, target: str) -> None:
+        """
+        Make a symlink at target that points to resolved.
+
+        Target will be translated through target_vfs() first.
+
+        If the target and resolved paths are already the same, does nothing.
+        """
+        target = target_vfs(target)
+        if os.path.abspath(resolved) != os.path.abspath(target):
+            os.symlink(resolved, target)
+
+    if stage_func is None:
+        # Default to symlinking
+        stage_func = stage_symlink
+
+    items = pathmapper.items() if recursive else pathmapper.items_exclude_children()
     targets: dict[str, MapperEnt] = {}
     for key, entry in list(items):
         if entry.type is None or "File" not in entry.type:
@@ -268,41 +317,66 @@ def stage_files(
                     % (targets[entry.target].resolved, entry.resolved, entry.target)
                 )
     # refresh the items, since we may have updated the pathmapper due to file name clashes
-    items = pathmapper.items() if not symlink else pathmapper.items_exclude_children()
+    items = pathmapper.items() if recursive else pathmapper.items_exclude_children()
     for key, entry in list(items):
         if not entry.staged:
             continue
-        if not os.path.exists(os.path.dirname(entry.target)):
-            os.makedirs(os.path.dirname(entry.target))
+        if not os.path.exists(os.path.dirname(target_vfs(entry.target))):
+            os.makedirs(os.path.dirname(target_vfs(entry.target)))
         match entry.type:
-            case "File" | "Directory" if os.path.exists(entry.resolved) and symlink:
-                os.symlink(entry.resolved, entry.target)  # Use symlink func if allowed
-            case "File" | "Directory" if os.path.exists(entry.resolved) and stage_func is not None:
+            case "File" | "Directory" if os.path.exists(entry.resolved):
+                # Stage an existing file or directory
                 stage_func(entry.resolved, entry.target)
-            case "Directory" if not os.path.exists(entry.target) and entry.resolved.startswith(
+            case "Directory" if not os.path.exists(target_vfs(entry.target)) and entry.resolved.startswith(
                 "_:"
             ):
-                os.makedirs(entry.target)
+                # Create a directory
+                copy_path = temp_resolved_for_target(entry.target)
+                os.makedirs(copy_path)
+                pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
+                stage_func(copy_path, entry.target)
             case "WritableFile" if not ignore_writable:
-                shutil.copy(entry.resolved, entry.target)
-                ensure_writable(entry.target)
-            case "WritableDirectory" if not ignore_writable:
-                if entry.resolved.startswith("_:"):
-                    os.makedirs(entry.target)
+                if in_place_update:
+                    # Stage directly
+                    stage_func(entry.resolved, entry.target)
                 else:
-                    shutil.copytree(entry.resolved, entry.target)
-                    ensure_writable(entry.target, include_root=True)
+                    # Make a writable copy
+                    copy_path = temp_resolved_for_target(entry.target)
+                    shutil.copy(entry.resolved, copy_path)
+                    ensure_writable(copy_path)
+                    pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
+                    stage_func(copy_path, entry.target)
+
+            case "WritableDirectory" if not ignore_writable:
+                if in_place_update:
+                    # Stage directly
+                    stage_func(entry.resolved, entry.target)
+                else:
+                    copy_path = temp_resolved_for_target(entry.target)
+                    if entry.resolved.startswith("_:"):
+                        # Make a writable directory from scratch
+                        os.makedirs(copy_path)
+                    else:
+                        # Make a writable copy
+                        shutil.copytree(entry.resolved, copy_path)
+                        ensure_writable(copy_path, include_root=True)
+                    # Record update
+                    pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
+                    # Stage
+                    stage_func(copy_path, entry.target)
             case "CreateFile" | "CreateWritableFile" as etype:
-                with open(entry.target, "w") as new:
+                copy_path = temp_resolved_for_target(entry.target)
+                with open(copy_path, "w") as new:
                     if secret_store is not None:
                         new.write(cast(str, secret_store.retrieve(entry.resolved)))
                     else:
                         new.write(entry.resolved)
                 if etype == "CreateFile":
-                    os.chmod(entry.target, stat.S_IRUSR)  # Read only
+                    os.chmod(copy_path, stat.S_IRUSR)  # Read only
                 else:  # it is a "CreateWritableFile"
-                    ensure_writable(entry.target)
-                pathmapper.update(key, entry.target, entry.target, entry.type, entry.staged)
+                    ensure_writable(target_vfs(entry.target))
+                pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
+                stage_func(copy_path, entry.target)
 
 
 def relocateOutputs(

@@ -11,7 +11,7 @@ import sys
 import threading
 from collections.abc import Callable, MutableMapping, MutableSequence
 from io import StringIO  # pylint: disable=redefined-builtin
-from typing import Optional, cast
+from typing import Optional, Sequence, cast
 
 import requests
 from cwl_utils.types import CWLDirectoryType, CWLFileType, CWLObjectType
@@ -310,8 +310,8 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         }
 
     def create_runtime(
-        self, env: MutableMapping[str, str], runtimeContext: RuntimeContext
-    ) -> tuple[list[str], str | None]:
+        self, container_id: str, env: MutableMapping[str, str], runtimeContext: RuntimeContext
+    ) -> tuple[Sequence[str], str | None]:
         any_path_okay = self.builder.get_requirement("DockerRequirement")[1] or False
         user_space_docker_cmd = runtimeContext.user_space_docker_cmd
         if user_space_docker_cmd:
@@ -441,6 +441,7 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         if shm_bool:
             shm_size = cast(CWLObjectType, shm_size_od)["shmSize"]
             runtime.append(f"--shm-size={shm_size}")
+        runtime.append(container_id)
         return runtime, cidfile_path
 
 

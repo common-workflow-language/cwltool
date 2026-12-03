@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable, MutableMapping, MutableSequence
 from pathlib import Path
 from subprocess import check_call, check_output, run  # nosec
-from typing import cast
+from typing import Sequence, cast
 
 from cwl_utils.image_puller import SingularityImagePuller
 from cwl_utils.types import CWLDirectoryType, CWLFileType, CWLObjectType
@@ -579,7 +579,7 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
 
     def create_runtime(
         self, env: MutableMapping[str, str], runtime_context: RuntimeContext
-    ) -> tuple[list[str], str | None]:
+    ) -> tuple[Sequence[str], str | None]:
         """Return the Singularity runtime list of commands and options."""
         any_path_okay = self.builder.get_requirement("DockerRequirement")[1] or False
 
