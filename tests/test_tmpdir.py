@@ -559,49 +559,27 @@ def test_docker_tmpdir_prefix(tmp_path: Path) -> None:
         "docker",
     )
     job = DockerCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
-    runtime: list[str] = []
 
-    volume_writable_file = MapperEnt(
-        resolved=get_data("tests/2.fastq"), target="foo", type=None, staged=None
+    # Map a file that will be created
+    job.pathmapper.update(
+        key="foo",
+        resolved=get_data("tests/2.fastq"),
+        target="/input/foo",
+        ctype="CreateFile",
+        stage=True,
     )
-    (tmp_path / "1").mkdir()
-    job.add_writable_file_volume(
-        runtime, volume_writable_file, None, str(tmp_path / "1" / "writable_file")
-    )
-    children = sorted((tmp_path / "1").glob("*"))
+
+    runtime = job.create_runtime("ubuntu", dict(), runtime_context)
+
+    # This should have created one file in a temp directory with the appropriate prefix
+    children = sorted((tmp_path / "3").glob("ttmp*"))
     assert len(children) == 1
-    subdir = tmp_path / children[0]
-    assert subdir.name.startswith("writable_file")
+    subdir = tmp_path / "3" / children[0]
+    # And we should see a file named after the target file name in there.
     assert len(sorted(subdir.glob("*"))) == 1
-    assert (subdir / "2.fastq").exists()
+    assert (subdir / "foo").exists()
 
-    resolved_writable_dir = tmp_path / "data_orig"
-    resolved_writable_dir.mkdir(parents=True)
-    volume_dir = MapperEnt(
-        resolved=str(resolved_writable_dir), target="bar", type=None, staged=None
-    )
-    (tmp_path / "2").mkdir()
-    job.add_writable_directory_volume(runtime, volume_dir, None, str(tmp_path / "2" / "dir"))
-    children = sorted((tmp_path / "2").glob("*"))
-    assert len(children) == 1
-    subdir = tmp_path / "2" / children[0]
-    assert subdir.name.startswith("dir")
-    assert len(sorted(subdir.glob("*"))) == 1
-    assert (subdir / "data_orig").exists()
-
-    cidfile = job.create_runtime({}, runtime_context)[1]
-    assert cidfile and cidfile.startswith(tmpdir_prefix)
-
-    volume_file = MapperEnt(resolved="Hoopla!", target="baz", type=None, staged=None)
-    (tmp_path / "4").mkdir()
-    job.create_file_and_add_volume(runtime, volume_file, None, None, str(tmp_path / "4" / "file"))
-    children = sorted((tmp_path / "4").glob("*"))
-    assert len(children) == 1
-    subdir = tmp_path / "4" / children[0]
-    assert subdir.name.startswith("file")
-    assert len(sorted(subdir.glob("*"))) == 1
-    assert (subdir / "baz").exists()
-
+    # TODO: Should we also separately test the generate path mapper?
 
 def test_runtimeContext_respects_tmpdir_prefix(tmp_path: Path) -> None:
     """Test that RuntimeContext helper methods respects tmpdir_prefix."""

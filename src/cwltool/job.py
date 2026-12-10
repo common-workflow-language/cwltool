@@ -16,10 +16,10 @@ import threading
 import time
 import uuid
 from abc import ABCMeta, abstractmethod
-from collections.abc import Callable, Iterable, Mapping, MutableMapping, MutableSequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, MutableSequence
 from re import Match
 from threading import Timer
-from typing import IO, TYPE_CHECKING, Optional, TextIO, Union, cast
+from typing import IO, TYPE_CHECKING, NamedTuple, Optional, Sequence, TextIO, Union, cast
 
 import psutil
 from cwl_utils.types import CWLDirectoryType, CWLFileType, CWLObjectType, CWLOutputType
@@ -70,6 +70,11 @@ def relink_initialworkdir(
     container_outdir: str,
     inplace_update: bool = False,
 ) -> None:
+    """
+    Replace files, links, and directories already created in the initial
+    working directory with symlinks, when they do not need to be independent
+    copies.
+    """
     for _, vol in pathmapper.items_exclude_children():
         if not vol.staged:
             continue
@@ -217,7 +222,7 @@ class JobBase(HasReqsHints, metaclass=ABCMeta):
 
     def _execute(
         self,
-        runtime: list[str],
+        runtime: Sequence[str],
         env: MutableMapping[str, str],
         runtimeContext: RuntimeContext,
         monitor_function: Callable[["subprocess.Popen[str]"], None] | None = None,
@@ -250,7 +255,8 @@ class JobBase(HasReqsHints, metaclass=ABCMeta):
                 menv.nproc_flag,
                 str(self.mpi_procs),
             ] + menv.extra_flags
-            runtime = mpi_runtime + runtime
+            mpi_runtime.extend(runtime)
+            runtime = mpi_runtime
             menv.pass_through_env_vars(env)
             menv.set_env_vars(env)
 
@@ -261,7 +267,7 @@ class JobBase(HasReqsHints, metaclass=ABCMeta):
             " \\\n    ".join(
                 [
                     shlex.quote(str(arg)) if shouldquote(str(arg)) else str(arg)
-                    for arg in (runtime + self.command_line)
+                    for arg in itertools.chain(runtime, self.command_line)
                 ]
             ),
             " < %s" % self.stdin if self.stdin else "",
@@ -307,7 +313,7 @@ class JobBase(HasReqsHints, metaclass=ABCMeta):
 
             stderr_path = stderr_stdout_log_path(self.base_path_logs, self.stderr)
             stdout_path = stderr_stdout_log_path(self.base_path_logs, self.stdout)
-            commands = [str(x) for x in runtime + self.command_line]
+            commands = [str(x) for x in itertools.chain(runtime, self.command_line)]
             if not commands:
                 raise WorkflowException(
                     "Cannot run a CommandLineTool that produces an empty command line. "
@@ -598,15 +604,14 @@ class CommandLineJob(JobBase):
         stage_files(
             self.pathmapper,
             ignore_writable=True,
-            symlink=True,
             secret_store=runtimeContext.secret_store,
         )
         if self.generatemapper is not None:
             stage_files(
                 self.generatemapper,
                 ignore_writable=self.inplace_update,
-                symlink=True,
                 secret_store=runtimeContext.secret_store,
+                require_in=self.builder.outdir,
             )
             relink_initialworkdir(
                 self.generatemapper,
@@ -632,6 +637,45 @@ class CommandLineJob(JobBase):
 
 CONTROL_CODE_RE = r"\x1b\[[0-9;]*[a-zA-Z]"
 
+class Mount(NamedTuple):
+    """
+    Represents a single planned mount into a container.
+    """
+    outside: str
+    inside: str
+    writable: bool
+
+
+class MountPlan:
+    """
+    Class representing a plan for how to mount things into a container.
+    """
+
+   
+    def __init__(self) -> None:
+        """
+        Make a new empty plan.
+        """
+
+        self._mounts: list[Mount] = []
+
+    def add(self, outside: str, inside: str, writable: bool = False) -> None:
+        """
+        Plan to mount something into the container.
+        """
+        self._mounts.append(Mount(outside, inside, writable))
+
+    def make_all_writable(self) -> None:
+        """
+        Make all mounts writable.
+        """
+        self._mounts = [Mount(m.outside, m.inside, True) for m in self._mounts]
+
+    def __iter__(self) -> Iterator[Mount]:
+        """
+        Allow iterating over contained mounts.
+        """
+        return iter(self._mounts)
 
 class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
     """Commandline job using containers."""
@@ -652,41 +696,28 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
     @abstractmethod
     def create_runtime(
         self,
+        container_id: str,
         env: MutableMapping[str, str],
         runtime_context: RuntimeContext,
-    ) -> tuple[list[str], str | None]:
-        """Return the list of commands to run the selected container engine."""
+    ) -> tuple[Sequence[str], str | None]:
+        """
+        Return the command line to run the selected container engine.
+
+        The result is in a form that can be concatenated with the command line
+        to run inside the container.
+        """
 
     @staticmethod
     @abstractmethod
-    def append_volume(runtime: list[str], source: str, target: str, writable: bool = False) -> None:
-        """Add binding arguments to the runtime list."""
+    def _volume_arguments(source: str, target: str, writable: bool = False) -> Sequence[str]:
+        """
+        Get arguments for mounting something in the container.
 
-    @abstractmethod
-    def add_file_or_directory_volume(
-        self, runtime: list[str], volume: MapperEnt, host_outdir_tgt: str | None
-    ) -> None:
-        """Append volume a file/dir mapping to the runtime option list."""
-
-    @abstractmethod
-    def add_writable_file_volume(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> None:
-        """Append a writable file mapping to the runtime option list."""
-
-    @abstractmethod
-    def add_writable_directory_volume(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> None:
-        """Append a writable directory mapping to the runtime option list."""
+        The mounted thing is required to exist before the container is started.
+        
+        This is a helper for implementing more specific methods, which a user
+        should be calling instead.
+        """
 
     def _preserve_environment_on_containers_warning(
         self, varnames: Iterable[str] | None = None
@@ -702,70 +733,28 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
             "override variables set in the container. This may break the "
             "container, be non-portable, and/or affect reproducibility."
         )
+    
+   
+    def make_temp_path_for(self, tmpdir_prefix: str, in_container_path: str) -> str:
+        """
+        Return the out-of-container path where we would put a temporary file we
+        want to appear at the given in-container path.
 
-    def create_file_and_add_volume(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        secret_store: SecretStore | None,
-        tmpdir_prefix: str,
-    ) -> str:
-        """Create the file and add a mapping."""
-        if not host_outdir_tgt:
+        Assumes the container outdir mount will exist.
+        """
+
+        container_outdir = self.builder.outdir
+        if in_container_path.startswith(container_outdir + "/"):
+            # We can work in-place in the outdir.
+            host_outdir_tgt = os.path.join(self.outdir, in_container_path[len(container_outdir) + 1 :])
+            return host_outdir_tgt
+        else:
+            # We need to work somewhere else.
             new_file = os.path.join(
                 create_tmp_dir(tmpdir_prefix),
-                os.path.basename(volume.target),
+                os.path.basename(in_container_path),
             )
-        writable = True if volume.type == "CreateWritableFile" else False
-        contents = volume.resolved
-        if secret_store:
-            contents = cast(str, secret_store.retrieve(volume.resolved))
-        dirname = os.path.dirname(host_outdir_tgt or new_file)
-        if not os.path.exists(dirname):
-            os.makedirs(dirname)
-        with open(host_outdir_tgt or new_file, "w") as file_literal:
-            file_literal.write(contents)
-        if not host_outdir_tgt:
-            self.append_volume(runtime, new_file, volume.target, writable=writable)
-        if writable:
-            ensure_writable(host_outdir_tgt or new_file)
-        else:
-            ensure_non_writable(host_outdir_tgt or new_file)
-        return host_outdir_tgt or new_file
-
-    def add_volumes(
-        self,
-        pathmapper: PathMapper,
-        runtime: list[str],
-        tmpdir_prefix: str,
-        secret_store: SecretStore | None = None,
-        any_path_okay: bool = False,
-    ) -> None:
-        """Append volume mappings to the runtime option list."""
-        container_outdir = self.builder.outdir
-        for key, vol in (itm for itm in pathmapper.items() if itm[1].staged):
-            host_outdir_tgt: str | None = None
-            if vol.target.startswith(container_outdir + "/"):
-                host_outdir_tgt = os.path.join(self.outdir, vol.target[len(container_outdir) + 1 :])
-            if not host_outdir_tgt and not any_path_okay:
-                raise WorkflowException(
-                    "No mandatory DockerRequirement, yet path is outside "
-                    "the designated output directory, also know as "
-                    "$(runtime.outdir): {}".format(vol)
-                )
-            match vol.type:
-                case "File" | "Directory":
-                    self.add_file_or_directory_volume(runtime, vol, host_outdir_tgt)
-                case "WritableFile":
-                    self.add_writable_file_volume(runtime, vol, host_outdir_tgt, tmpdir_prefix)
-                case "WritableDirectory":
-                    self.add_writable_directory_volume(runtime, vol, host_outdir_tgt, tmpdir_prefix)
-                case "CreateFile" | "CreateWritableFile":
-                    new_path = self.create_file_and_add_volume(
-                        runtime, vol, host_outdir_tgt, secret_store, tmpdir_prefix
-                    )
-                    pathmapper.update(key, new_path, vol.target, vol.type, vol.staged)
+            return new_file
 
     def run(
         self,
@@ -859,9 +848,7 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
 
         # Copy as don't want to modify our env
         env = dict(os.environ)
-        runtime, cidfile = self.create_runtime(env, runtimeContext)
-
-        runtime.append(str(img_id))
+        runtime, cidfile = self.create_runtime(str(img_id), env, runtimeContext)
         monitor_function = None
         if cidfile:
             monitor_function = functools.partial(

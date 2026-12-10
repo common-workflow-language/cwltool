@@ -1,6 +1,8 @@
 """Support for executing Docker format containers using Singularity {2,3}.x or Apptainer 1.x."""
 
+import csv
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -11,9 +13,10 @@ import shutil
 import sys
 import threading
 from collections.abc import Callable, MutableMapping, MutableSequence
+from io import StringIO  # pylint: disable=redefined-builtin
 from pathlib import Path
 from subprocess import check_call, check_output, run  # nosec
-from typing import cast
+from typing import Sequence, cast
 
 from cwl_utils.image_puller import SingularityImagePuller
 from cwl_utils.types import CWLDirectoryType, CWLFileType, CWLObjectType
@@ -26,9 +29,10 @@ from .builder import Builder
 from .context import RuntimeContext
 from .docker import DockerCommandLineJob
 from .errors import WorkflowException
-from .job import ContainerCommandLineJob
+from .job import ContainerCommandLineJob, MountPlan
 from .loghandler import _logger
 from .pathmapper import MapperEnt, PathMapper
+from .process import stage_files
 from .singularity_utils import singularity_supports_userns
 from .utils import create_tmp_dir, ensure_non_writable, ensure_writable
 
@@ -469,108 +473,40 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         return os.path.abspath(cast(str, r["dockerImageId"]))
 
     @staticmethod
-    def append_volume(runtime: list[str], source: str, target: str, writable: bool = False) -> None:
-        """Add binding arguments to the runtime list."""
+    def _volume_arguments(source: str, target: str, writable: bool = False) -> Sequence[str]:
+        """
+        Get arguments for mounting something in the container.
+
+        The mounted thing is required to exist before the container is started.
+        """
+        
         if is_version_3_9_or_newer():
-            DockerCommandLineJob.append_volume(runtime, source, target, writable, skip_mkdirs=True)
+            # We can use the same format as Docker
+            # TODO: If Docker didn't check for Docker Machine mountability, we
+            # could call into its implementation.
+            options = [
+                "type=bind",
+                "source=" + source,
+                "target=" + target,
+            ]
+            if not writable:
+                options.append("readonly")
+            output = StringIO()
+            csv.writer(output).writerow(options)
+            mount_arg = output.getvalue().strip()
+            return [f"--mount={mount_arg}"]
         else:
-            runtime.append("--bind")
+            # We need to use the Singularity-specific syntax.
+            parts = ["--bind"]
             # Mounts are writable by default, so 'rw' is optional and not
             # supported (due to a bug) in some 3.6 series releases.
             vol = f"{source}:{target}"
             if not writable:
                 vol += ":ro"
-            runtime.append(vol)
+            parts.append(vol)
 
-    def add_file_or_directory_volume(
-        self, runtime: list[str], volume: MapperEnt, host_outdir_tgt: str | None
-    ) -> None:
-        if not volume.resolved.startswith("_:"):
-            if host_outdir_tgt is not None and not is_version_3_4_or_newer():
-                # workaround for lack of overlapping mounts in Singularity <3.4
-                if volume.type == "File":
-                    os.makedirs(os.path.dirname(host_outdir_tgt), exist_ok=True)
-                    shutil.copy(volume.resolved, host_outdir_tgt)
-                else:
-                    shutil.copytree(volume.resolved, host_outdir_tgt)
-                ensure_non_writable(host_outdir_tgt)
-            else:
-                self.append_volume(runtime, volume.resolved, volume.target)
-
-    def add_writable_file_volume(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> None:
-        if host_outdir_tgt is not None and not is_version_3_4_or_newer():
-            # workaround for lack of overlapping mounts in Singularity <3.4
-            if self.inplace_update:
-                try:
-                    os.link(os.path.realpath(volume.resolved), host_outdir_tgt)
-                except OSError:
-                    shutil.copy(volume.resolved, host_outdir_tgt)
-            else:
-                shutil.copy(volume.resolved, host_outdir_tgt)
-            ensure_writable(host_outdir_tgt)
-        elif self.inplace_update:
-            self.append_volume(runtime, volume.resolved, volume.target, writable=True)
-            ensure_writable(volume.resolved)
-        else:
-            if host_outdir_tgt:
-                # shortcut, just copy to the output directory
-                # which is already going to be mounted
-                if not os.path.exists(os.path.dirname(host_outdir_tgt)):
-                    os.makedirs(os.path.dirname(host_outdir_tgt))
-                shutil.copy(volume.resolved, host_outdir_tgt)
-                ensure_writable(host_outdir_tgt)
-            else:
-                file_copy = os.path.join(
-                    create_tmp_dir(tmpdir_prefix),
-                    os.path.basename(volume.resolved),
-                )
-                shutil.copy(volume.resolved, file_copy)
-                self.append_volume(runtime, file_copy, volume.target, writable=True)
-                ensure_writable(file_copy)
-
-    def add_writable_directory_volume(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> None:
-        if volume.resolved.startswith("_:"):
-            # Synthetic directory that needs creating first
-            if not host_outdir_tgt:
-                new_dir = os.path.join(
-                    create_tmp_dir(tmpdir_prefix),
-                    os.path.basename(volume.target),
-                )
-                self.append_volume(runtime, new_dir, volume.target, writable=True)
-                os.makedirs(new_dir)
-                # ^^ Unlike Docker, Singularity won't create directories on demand
-            elif not os.path.exists(host_outdir_tgt):
-                os.makedirs(host_outdir_tgt)
-        else:
-            if host_outdir_tgt is not None and not is_version_3_4_or_newer():
-                # workaround for lack of overlapping mounts in Singularity < 3.4
-                shutil.copytree(volume.resolved, host_outdir_tgt)
-                ensure_writable(host_outdir_tgt)
-            else:
-                if self.inplace_update:
-                    self.append_volume(runtime, volume.resolved, volume.target, writable=True)
-                else:
-                    if not host_outdir_tgt:
-                        tmpdir = create_tmp_dir(tmpdir_prefix)
-                        new_dir = os.path.join(tmpdir, os.path.basename(volume.resolved))
-                        shutil.copytree(volume.resolved, new_dir)
-                        self.append_volume(runtime, new_dir, volume.target, writable=True)
-                    else:
-                        shutil.copytree(volume.resolved, host_outdir_tgt)
-                    ensure_writable(host_outdir_tgt or new_dir)
-
+            return parts
+    
     def _required_env(self) -> dict[str, str]:
         return {
             "TMPDIR": self.CONTAINER_TMPDIR,
@@ -578,8 +514,8 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         }
 
     def create_runtime(
-        self, env: MutableMapping[str, str], runtime_context: RuntimeContext
-    ) -> tuple[list[str], str | None]:
+        self, container_id: str, env: MutableMapping[str, str], runtime_context: RuntimeContext
+    ) -> tuple[Sequence[str], str | None]:
         """Return the Singularity runtime list of commands and options."""
         any_path_okay = self.builder.get_requirement("DockerRequirement")[1] or False
 
@@ -599,6 +535,8 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         else:
             runtime.append("--pid")
 
+        mounts = MountPlan()
+
         container_HOME: str | None = None
         if is_version_3_1_or_newer():
             # Remove HOME, as passed in a special way (restore it below)
@@ -611,32 +549,45 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
                 )
             )
         else:
-            self.append_volume(
-                runtime,
+            mounts.add(
                 os.path.realpath(self.outdir),
                 self.environment["HOME"],
                 writable=True,
             )
 
-        self.append_volume(
-            runtime, os.path.realpath(self.tmpdir), self.CONTAINER_TMPDIR, writable=True
+        mounts.add(
+            os.path.realpath(self.tmpdir), self.CONTAINER_TMPDIR, writable=True
         )
 
-        self.add_volumes(
+        temp_path_factory = functools.partial(self.make_temp_path_for, runtime_context.tmpdir_prefix)
+        
+        stage_files(
             self.pathmapper,
-            runtime,
-            any_path_okay=True,
+            mounts.add,
             secret_store=runtime_context.secret_store,
-            tmpdir_prefix=runtime_context.tmpdir_prefix,
+            temp_resolved_for_target=temp_path_factory,
         )
         if self.generatemapper is not None:
-            self.add_volumes(
+            stage_files(
                 self.generatemapper,
-                runtime,
-                any_path_okay=any_path_okay,
+                mounts.add,
                 secret_store=runtime_context.secret_store,
-                tmpdir_prefix=runtime_context.tmpdir_prefix,
+                temp_resolved_for_target=temp_path_factory,
+                require_in = None if any_path_okay else self.builder.outdir, 
             )
+
+        # TODO: Deduplicate (and link?) mounts where we mounted from a temp
+        # directory but actaully the enclosing tempdir is already mounted.
+
+        # TODO: Figure out if we're actually Singularity <3.4, and if so sopy
+        # things to work around the lack of overlapping mounts. 
+
+        # TODO: Condense mounts to a reasonable number, copying things or
+        # mounting parents and linking as needed.
+
+        for mount in mounts:
+            # Serialize all the mounts to command-line arguments
+            runtime.extend(self._volume_arguments(mount.outside, mount.inside, mount.writable))
 
         runtime.append("--pwd")
         runtime.append(self.builder.outdir)
@@ -657,4 +608,7 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         if container_HOME:
             # Restore HOME if we removed it above.
             self.environment["HOME"] = container_HOME
+
+        runtime.append(container_id)
+
         return (runtime, None)

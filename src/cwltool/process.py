@@ -23,6 +23,7 @@ from collections.abc import (
     Sequence,
     Sized,
 )
+from pathlib import Path
 from importlib.resources import files
 from os import scandir
 from typing import TYPE_CHECKING, Any, Optional, Union, cast
@@ -70,6 +71,7 @@ from .utils import (
     adjustDirObjs,
     aslist,
     cmp_like_py2,
+    ensure_non_writable,
     ensure_writable,
     get_listing,
     normalizeFilesDirs,
@@ -230,21 +232,76 @@ def shortname(inputid: str) -> str:
         return d.fragment.split("/")[-1]
     return d.path.split("/")[-1]
 
-
 def stage_files(
     pathmapper: PathMapper,
-    stage_func: Callable[[str, str], None] | None = None,
+    stage_func: Callable[[str, str, bool], None] | None = None,
     ignore_writable: bool = False,
-    symlink: bool = True,
+    recursive: bool = False,
     secret_store: SecretStore | None = None,
-    fix_conflicts: bool = False,
+    fix_conflicts: bool = False, 
+    temp_resolved_for_target: Callable[[str], str] = lambda x: x,
+    in_place_update: bool = False,
+    require_in: str | None = None,
 ) -> None:
     """
     Link or copy files to their targets. Create them as needed.
 
-    :raises WorkflowException: if there is a file staging conflict
+    Stage PathMapper File and Directory entry targets, pointing to PathMapper
+    entry resolved values, for the PathMapper's items.
+
+    Responsible for creating writable copies for WritableFile and
+    WritableDirectory, and creating files for CreateFile and
+    CreateWritableFile.
+
+    :param stage_func: Function to call to stage a resolved path to a target
+        path, with a writability flag. Responsible for ensuring any necessary
+        levels of directories are created to hold the target path. If not
+        provided, symlinks are created at the target paths on the current
+        filesystem.
+
+    :param ignore_writable: If set, do not operate on files or directories that
+        would be writeable.
+
+    :param recursive: If set, process children of PathMapper entries. By
+        default, the PathMapper is asked to exclude children.
+
+    :param fix_conflicts: If set, fix target path collisions and update the
+        PathMapper.
+
+    :param temp_resolved_for_target: Function to get a resolved path to create
+        a file or directory at for a given target path. The result will be
+        updated into the PathMapper as the new resolved path. By default, the
+        target path is used, on the current filesystem.
+
+    :param in_place_update: If True use originals instead of writable copies
+        for WritableFile and WritableDirectory.
+
+    :param require_in: If set, raise an exception if anything would be staged
+        to a target path outside the given path. The problem will be blamed on
+        a lack of a DockerRequeirment.
+
+    :raises WorkflowException: if there is a file staging conflict that is not
+        fixed, or if a file would be staged to a target that is out of bounds.
     """
-    items = pathmapper.items() if not symlink else pathmapper.items_exclude_children()
+
+    def stage_symlink(resolved: str, target: str, _writable: bool) -> None:
+        """
+        Make a symlink at target that points to resolved.
+
+        If the target and resolved paths are already the same, does nothing.
+
+        Ignores writability flag.
+        """
+        if not os.path.exists(os.path.dirname(target)):
+            os.makedirs(os.path.dirname(target))
+        if os.path.abspath(resolved) != os.path.abspath(target):
+            os.symlink(resolved, target)
+
+    if stage_func is None:
+        # Default to symlinking
+        stage_func = stage_symlink
+
+    items = pathmapper.items() if recursive else pathmapper.items_exclude_children()
     targets: dict[str, MapperEnt] = {}
     for key, entry in list(items):
         if entry.type is None or "File" not in entry.type:
@@ -268,41 +325,78 @@ def stage_files(
                     % (targets[entry.target].resolved, entry.resolved, entry.target)
                 )
     # refresh the items, since we may have updated the pathmapper due to file name clashes
-    items = pathmapper.items() if not symlink else pathmapper.items_exclude_children()
+    items = pathmapper.items() if recursive else pathmapper.items_exclude_children()
     for key, entry in list(items):
         if not entry.staged:
             continue
-        if not os.path.exists(os.path.dirname(entry.target)):
-            os.makedirs(os.path.dirname(entry.target))
+        if require_in is not None and not Path(entry.target).is_relative_to(require_in):
+            # TODO: Mention $(runtime.outdir) ? Find a way to get it from the
+            # caller? Use a different error type and let the caller elaborate
+            # it?
+            raise WorkflowException(
+                f"Cannot stage {entry.resolved} to {entry.target}, which is "
+                f"outside of {require_in}. Consider adding a mandatory "
+                f"DockerRequirement to allow staging at arbitrary paths."
+            )
         match entry.type:
-            case "File" | "Directory" if os.path.exists(entry.resolved) and symlink:
-                os.symlink(entry.resolved, entry.target)  # Use symlink func if allowed
-            case "File" | "Directory" if os.path.exists(entry.resolved) and stage_func is not None:
-                stage_func(entry.resolved, entry.target)
-            case "Directory" if not os.path.exists(entry.target) and entry.resolved.startswith(
+            case "File" | "Directory" if os.path.exists(entry.resolved):
+                # Stage an existing file or directory.
+                # TODO: This will cause trouble if there are simultaneous
+                # read-only and read-write views of something.
+                ensure_non_writable(entry.resolved)
+                stage_func(entry.resolved, entry.target, False)
+            case "Directory" if entry.resolved.startswith(
                 "_:"
             ):
-                os.makedirs(entry.target)
+                # TODO: Do we really need to check for existence of the target directory already?
+                
+                # Create a directory
+                copy_path = temp_resolved_for_target(entry.target)
+                os.makedirs(copy_path)
+                pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
+                stage_func(copy_path, entry.target, False)
             case "WritableFile" if not ignore_writable:
-                shutil.copy(entry.resolved, entry.target)
-                ensure_writable(entry.target)
-            case "WritableDirectory" if not ignore_writable:
-                if entry.resolved.startswith("_:"):
-                    os.makedirs(entry.target)
+                if in_place_update:
+                    # Stage directly
+                    stage_func(entry.resolved, entry.target, True)
                 else:
-                    shutil.copytree(entry.resolved, entry.target)
-                    ensure_writable(entry.target, include_root=True)
+                    # Make a writable copy
+                    copy_path = temp_resolved_for_target(entry.target)
+                    shutil.copy(entry.resolved, copy_path)
+                    ensure_writable(copy_path)
+                    pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
+                    stage_func(copy_path, entry.target, True)
+
+            case "WritableDirectory" if not ignore_writable:
+                if in_place_update:
+                    # Stage directly
+                    stage_func(entry.resolved, entry.target, True)
+                else:
+                    copy_path = temp_resolved_for_target(entry.target)
+                    if entry.resolved.startswith("_:"):
+                        # Make a writable directory from scratch
+                        os.makedirs(copy_path)
+                    else:
+                        # Make a writable copy
+                        shutil.copytree(entry.resolved, copy_path)
+                        ensure_writable(copy_path, include_root=True)
+                    # Record update
+                    pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
+                    # Stage
+                    stage_func(copy_path, entry.target, True)
             case "CreateFile" | "CreateWritableFile" as etype:
-                with open(entry.target, "w") as new:
+                copy_path = temp_resolved_for_target(entry.target)
+                with open(copy_path, "w") as new:
                     if secret_store is not None:
                         new.write(cast(str, secret_store.retrieve(entry.resolved)))
                     else:
                         new.write(entry.resolved)
                 if etype == "CreateFile":
-                    os.chmod(entry.target, stat.S_IRUSR)  # Read only
+                    ensure_non_writable(copy_path)
                 else:  # it is a "CreateWritableFile"
-                    ensure_writable(entry.target)
-                pathmapper.update(key, entry.target, entry.target, entry.type, entry.staged)
+                    ensure_writable(copy_path)
+                pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
+                stage_func(copy_path, entry.target, etype == "CreateWritableFile")
 
 
 def relocateOutputs(
@@ -332,7 +426,13 @@ def relocateOutputs(
             for sub_obj in obj:
                 yield from _collectDirEntries(sub_obj)
 
-    def _relocate(src: str, dst: str) -> None:
+    def _relocate(src: str, dst: str, _writable: bool = False) -> None:
+        """
+        Relocate from src to dst.
+
+        :param _writable: Whether the PathMapper asked for the result to be
+            writable. Ignored.
+        """
         src = fs_access.realpath(src)
         dst = fs_access.realpath(dst)
 
@@ -378,7 +478,7 @@ def relocateOutputs(
     outfiles = list(_collectDirEntries(outputObj))
     visit_files_directories(outfiles, _realpath)
     pm = path_mapper(outfiles, "", destination_path, separateDirs=False)
-    stage_files(pm, stage_func=_relocate, symlink=False, fix_conflicts=True)
+    stage_files(pm, stage_func=_relocate, fix_conflicts=True)
 
     def _check_adjust(a_file: CWLFileType | CWLDirectoryType) -> CWLFileType | CWLDirectoryType:
         a_file["location"] = file_uri(pm.mapper(a_file["location"])[1])

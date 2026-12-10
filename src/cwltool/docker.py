@@ -2,6 +2,7 @@
 
 import csv
 import datetime
+import functools
 import json
 import math
 import os
@@ -11,7 +12,7 @@ import sys
 import threading
 from collections.abc import Callable, MutableMapping, MutableSequence
 from io import StringIO  # pylint: disable=redefined-builtin
-from typing import Optional, cast
+from typing import Optional, Sequence, cast
 
 import requests
 from cwl_utils.types import CWLDirectoryType, CWLFileType, CWLObjectType
@@ -20,9 +21,10 @@ from .builder import Builder
 from .context import RuntimeContext
 from .docker_id import docker_vm_id
 from .errors import WorkflowException
-from .job import ContainerCommandLineJob
+from .job import ContainerCommandLineJob, MountPlan
 from .loghandler import _logger
 from .pathmapper import MapperEnt, PathMapper
+from .process import stage_files
 from .utils import create_tmp_dir, ensure_writable
 
 _IMAGES: set[str] = set()
@@ -214,14 +216,16 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         raise WorkflowException("Docker image %s not found" % r["dockerImageId"])
 
     @staticmethod
-    def append_volume(
-        runtime: list[str],
-        source: str,
-        target: str,
-        writable: bool = False,
-        skip_mkdirs: bool = False,
-    ) -> None:
-        """Add binding arguments to the runtime list."""
+    def _volume_arguments(source: str, target: str, writable: bool = False) -> Sequence[str]:
+        """
+        Get arguments for mounting something in the container.
+
+        The mounted thing is required to exist before the container is started.
+        """
+
+        # Stop if we wouldn't be able to see the thing to mount
+        _check_docker_machine_path(source)
+
         options = [
             "type=bind",
             "source=" + source,
@@ -232,73 +236,7 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         output = StringIO()
         csv.writer(output).writerow(options)
         mount_arg = output.getvalue().strip()
-        runtime.append(f"--mount={mount_arg}")
-        # Unlike "--volume", "--mount" will fail if the volume doesn't already exist.
-        if (not skip_mkdirs) and (not os.path.exists(source)):
-            os.makedirs(source)
-
-    def add_file_or_directory_volume(
-        self, runtime: list[str], volume: MapperEnt, host_outdir_tgt: str | None
-    ) -> None:
-        """Append volume a file/dir mapping to the runtime option list."""
-        if not volume.resolved.startswith("_:"):
-            _check_docker_machine_path(volume.resolved)
-            self.append_volume(runtime, volume.resolved, volume.target)
-
-    def add_writable_file_volume(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> None:
-        """Append a writable file mapping to the runtime option list."""
-        if self.inplace_update:
-            self.append_volume(runtime, volume.resolved, volume.target, writable=True)
-        else:
-            if host_outdir_tgt:
-                # shortcut, just copy to the output directory
-                # which is already going to be mounted
-                if not os.path.exists(os.path.dirname(host_outdir_tgt)):
-                    os.makedirs(os.path.dirname(host_outdir_tgt))
-                shutil.copy(volume.resolved, host_outdir_tgt)
-            else:
-                tmpdir = create_tmp_dir(tmpdir_prefix)
-                file_copy = os.path.join(tmpdir, os.path.basename(volume.resolved))
-                shutil.copy(volume.resolved, file_copy)
-                self.append_volume(runtime, file_copy, volume.target, writable=True)
-            ensure_writable(host_outdir_tgt or file_copy)
-
-    def add_writable_directory_volume(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> None:
-        """Append a writable directory mapping to the runtime option list."""
-        if volume.resolved.startswith("_:"):
-            # Synthetic directory that needs creating first
-            if not host_outdir_tgt:
-                new_dir = os.path.join(
-                    create_tmp_dir(tmpdir_prefix),
-                    os.path.basename(volume.target),
-                )
-                self.append_volume(runtime, new_dir, volume.target, writable=True)
-            elif not os.path.exists(host_outdir_tgt):
-                os.makedirs(host_outdir_tgt)
-        else:
-            if self.inplace_update:
-                self.append_volume(runtime, volume.resolved, volume.target, writable=True)
-            else:
-                if not host_outdir_tgt:
-                    tmpdir = create_tmp_dir(tmpdir_prefix)
-                    new_dir = os.path.join(tmpdir, os.path.basename(volume.resolved))
-                    shutil.copytree(volume.resolved, new_dir)
-                    self.append_volume(runtime, new_dir, volume.target, writable=True)
-                else:
-                    shutil.copytree(volume.resolved, host_outdir_tgt)
-                ensure_writable(host_outdir_tgt or new_dir)
+        return [f"--mount={mount_arg}"]
 
     def _required_env(self) -> dict[str, str]:
         # spec currently says "HOME must be set to the designated output
@@ -310,13 +248,13 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         }
 
     def create_runtime(
-        self, env: MutableMapping[str, str], runtimeContext: RuntimeContext
-    ) -> tuple[list[str], str | None]:
+        self, container_id: str, env: MutableMapping[str, str], runtime_context: RuntimeContext
+    ) -> tuple[Sequence[str], str | None]:
         any_path_okay = self.builder.get_requirement("DockerRequirement")[1] or False
-        user_space_docker_cmd = runtimeContext.user_space_docker_cmd
+        user_space_docker_cmd = runtime_context.user_space_docker_cmd
         if user_space_docker_cmd:
             if "udocker" in user_space_docker_cmd:
-                if runtimeContext.debug:
+                if runtime_context.debug:
                     runtime = [user_space_docker_cmd, "run", "--nobanner"]
                 else:
                     runtime = [user_space_docker_cmd, "--quiet", "run", "--nobanner"]
@@ -324,42 +262,63 @@ class DockerCommandLineJob(ContainerCommandLineJob):
                 runtime = [user_space_docker_cmd, "run"]
         else:
             runtime = [self.docker_exec, "run", "-i"]
-        if runtimeContext.podman:
+        if runtime_context.podman:
             runtime.append("--userns=keep-id")
-        self.append_volume(
-            runtime, os.path.realpath(self.outdir), self.builder.outdir, writable=True
+
+        mounts = MountPlan()
+        mounts.add(
+            os.path.realpath(self.outdir), self.builder.outdir, writable=True
         )
-        self.append_volume(
-            runtime, os.path.realpath(self.tmpdir), self.CONTAINER_TMPDIR, writable=True
+        mounts.add(
+            os.path.realpath(self.tmpdir), self.CONTAINER_TMPDIR, writable=True
         )
-        self.add_volumes(
+
+        temp_path_factory = functools.partial(self.make_temp_path_for, runtime_context.tmpdir_prefix)
+
+        stage_files(
             self.pathmapper,
-            runtime,
-            any_path_okay=True,
-            secret_store=runtimeContext.secret_store,
-            tmpdir_prefix=runtimeContext.tmpdir_prefix,
+            mounts.add,
+            secret_store=runtime_context.secret_store,
+            temp_resolved_for_target=temp_path_factory,
         )
         if self.generatemapper is not None:
-            self.add_volumes(
+            stage_files(
                 self.generatemapper,
-                runtime,
-                any_path_okay=any_path_okay,
-                secret_store=runtimeContext.secret_store,
-                tmpdir_prefix=runtimeContext.tmpdir_prefix,
+                mounts.add,
+                secret_store=runtime_context.secret_store,
+                temp_resolved_for_target=temp_path_factory,
+                require_in = None if any_path_okay else self.builder.outdir, 
             )
 
+        # TODO: Deduplicate (and link?) mounts where we mounted from a temp
+        # directory but actaully the enclosing tempdir is already mounted.
+
         if user_space_docker_cmd:
-            runtime = [x.replace(":ro", "") for x in runtime]
-            runtime = [x.replace(":rw", "") for x in runtime]
+            # TODO: Some user-space Docker implementations must not support
+            # read-only mounts. We should explain which.
+            # TODO: If we could get the instance to know if there would be a
+            # user-space Docker command, we could roll this into
+            # _volume_arguments().
+            mounts.make_all_writable()
+
+        # TODO: Figure out if we're actually Singularity <3.4, and if so sopy
+        # things to work around the lack of overlapping mounts. 
+
+        # TODO: Condense mounts to a reasonable number, copying things or
+        # mounting parents and linking as needed.
+
+        for mount in mounts:
+            # Serialize all the mounts to command-line arguments
+            runtime.extend(self._volume_arguments(mount.outside, mount.inside, mount.writable))
 
         runtime.append("--workdir=%s" % (self.builder.outdir))
         if not user_space_docker_cmd:
-            if not runtimeContext.no_read_only:
+            if not runtime_context.no_read_only:
                 runtime.append("--read-only=true")
 
             if self.networkaccess:
-                if runtimeContext.custom_net:
-                    runtime.append(f"--net={runtimeContext.custom_net}")
+                if runtime_context.custom_net:
+                    runtime.append(f"--net={runtime_context.custom_net}")
             else:
                 runtime.append("--net=none")
 
@@ -370,10 +329,10 @@ class DockerCommandLineJob(ContainerCommandLineJob):
             euid = euid if euid is not None else os.geteuid()
             egid = egid if egid is not None else os.getgid()
 
-            if runtimeContext.no_match_user is False and (euid is not None and egid is not None):
+            if runtime_context.no_match_user is False and (euid is not None and egid is not None):
                 runtime.append("--user=%d:%d" % (euid, egid))
 
-        if runtimeContext.rm_container:
+        if runtime_context.rm_container:
             runtime.append("--rm")
 
         if self.builder.resources.get("cudaDeviceCount"):
@@ -381,9 +340,9 @@ class DockerCommandLineJob(ContainerCommandLineJob):
 
         cidfile_path: str | None = None
         # add parameters to docker to write a container ID file
-        if runtimeContext.user_space_docker_cmd is None:
-            if runtimeContext.cidfile_dir:
-                cidfile_dir = runtimeContext.cidfile_dir
+        if runtime_context.user_space_docker_cmd is None:
+            if runtime_context.cidfile_dir:
+                cidfile_dir = runtime_context.cidfile_dir
                 if not os.path.exists(str(cidfile_dir)):
                     _logger.error(
                         "--cidfile-dir %s error:\n%s",
@@ -399,11 +358,11 @@ class DockerCommandLineJob(ContainerCommandLineJob):
                     )
                     exit(2)
             else:
-                cidfile_dir = runtimeContext.create_tmpdir()
+                cidfile_dir = runtime_context.create_tmpdir()
 
             cidfile_name = datetime.datetime.now().strftime("%Y%m%d%H%M%S-%f") + ".cid"
-            if runtimeContext.cidfile_prefix is not None:
-                cidfile_name = str(runtimeContext.cidfile_prefix + "-" + cidfile_name)
+            if runtime_context.cidfile_prefix is not None:
+                cidfile_name = str(runtime_context.cidfile_prefix + "-" + cidfile_name)
             cidfile_path = os.path.join(cidfile_dir, cidfile_name)
             runtime.append("--cidfile=%s" % cidfile_path)
         for key, value in self.environment.items():
@@ -411,7 +370,7 @@ class DockerCommandLineJob(ContainerCommandLineJob):
 
         res_req, _ = self.builder.get_requirement("ResourceRequirement")
 
-        if runtimeContext.strict_memory_limit and not user_space_docker_cmd:
+        if runtime_context.strict_memory_limit and not user_space_docker_cmd:
             ram = self.builder.resources["ram"]
             runtime.append("--memory=%dm" % ram)
         elif not user_space_docker_cmd:
@@ -424,7 +383,7 @@ class DockerCommandLineJob(ContainerCommandLineJob):
                     "assurance.",
                     self.name,
                 )
-        if runtimeContext.strict_cpu_limit and not user_space_docker_cmd:
+        if runtime_context.strict_cpu_limit and not user_space_docker_cmd:
             cpus = math.ceil(self.builder.resources["cores"])
             runtime.append(f"--cpus={cpus}")
         elif not user_space_docker_cmd:
@@ -441,6 +400,7 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         if shm_bool:
             shm_size = cast(CWLObjectType, shm_size_od)["shmSize"]
             runtime.append(f"--shm-size={shm_size}")
+        runtime.append(container_id)
         return runtime, cidfile_path
 
 
