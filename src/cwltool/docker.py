@@ -2,6 +2,7 @@
 
 import csv
 import datetime
+import functools
 import json
 import math
 import os
@@ -23,6 +24,7 @@ from .errors import WorkflowException
 from .job import ContainerCommandLineJob
 from .loghandler import _logger
 from .pathmapper import MapperEnt, PathMapper
+from .process import stage_files
 from .utils import create_tmp_dir, ensure_writable
 
 _IMAGES: set[str] = set()
@@ -219,9 +221,6 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         Get arguments for mounting something in the container.
 
         The mounted thing is required to exist before the container is started.
-        
-        This is a helper for implementing more specific methods, which a user
-        should be calling instead.
         """
 
         # Stop if we wouldn't be able to see the thing to mount
@@ -249,13 +248,13 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         }
 
     def create_runtime(
-        self, container_id: str, env: MutableMapping[str, str], runtimeContext: RuntimeContext
+        self, container_id: str, env: MutableMapping[str, str], runtime_context: RuntimeContext
     ) -> tuple[Sequence[str], str | None]:
         any_path_okay = self.builder.get_requirement("DockerRequirement")[1] or False
-        user_space_docker_cmd = runtimeContext.user_space_docker_cmd
+        user_space_docker_cmd = runtime_context.user_space_docker_cmd
         if user_space_docker_cmd:
             if "udocker" in user_space_docker_cmd:
-                if runtimeContext.debug:
+                if runtime_context.debug:
                     runtime = [user_space_docker_cmd, "run", "--nobanner"]
                 else:
                     runtime = [user_space_docker_cmd, "--quiet", "run", "--nobanner"]
@@ -263,28 +262,31 @@ class DockerCommandLineJob(ContainerCommandLineJob):
                 runtime = [user_space_docker_cmd, "run"]
         else:
             runtime = [self.docker_exec, "run", "-i"]
-        if runtimeContext.podman:
+        if runtime_context.podman:
             runtime.append("--userns=keep-id")
 
-        mounts = MountPlan()
+        mounts = ContainerCommandLineJob.MountPlan()
         mounts.add(
             os.path.realpath(self.outdir), self.builder.outdir, writable=True
         )
         mounts.add(
             os.path.realpath(self.tmpdir), self.CONTAINER_TMPDIR, writable=True
         )
+
+        temp_path_factory = functools.partial(self.make_temp_path_for, runtime_context.tmpdir_prefix)
+
         stage_files(
             self.pathmapper,
             mounts.add,
-            secret_store=runtimeContext.secret_store,
-            temp_resolved_for_target=functools.partial(self.make_temp_path_for, runtimeContext.tmpdir_prefix),
+            secret_store=runtime_context.secret_store,
+            temp_resolved_for_target=temp_path_factory,
         )
         if self.generatemapper is not None:
             stage_files(
                 self.generatemapper,
                 mounts.add,
-                secret_store=runtimeContext.secret_store,
-                temp_resolved_for_target=functools.partial(self.make_temp_path_for, runtimeContext.tmpdir_prefix),
+                secret_store=runtime_context.secret_store,
+                temp_resolved_for_target=temp_path_factory,
                 require_in = None if any_path_okay else self.builder.outdir, 
             )
 
@@ -311,12 +313,12 @@ class DockerCommandLineJob(ContainerCommandLineJob):
 
         runtime.append("--workdir=%s" % (self.builder.outdir))
         if not user_space_docker_cmd:
-            if not runtimeContext.no_read_only:
+            if not runtime_context.no_read_only:
                 runtime.append("--read-only=true")
 
             if self.networkaccess:
-                if runtimeContext.custom_net:
-                    runtime.append(f"--net={runtimeContext.custom_net}")
+                if runtime_context.custom_net:
+                    runtime.append(f"--net={runtime_context.custom_net}")
             else:
                 runtime.append("--net=none")
 
@@ -327,10 +329,10 @@ class DockerCommandLineJob(ContainerCommandLineJob):
             euid = euid if euid is not None else os.geteuid()
             egid = egid if egid is not None else os.getgid()
 
-            if runtimeContext.no_match_user is False and (euid is not None and egid is not None):
+            if runtime_context.no_match_user is False and (euid is not None and egid is not None):
                 runtime.append("--user=%d:%d" % (euid, egid))
 
-        if runtimeContext.rm_container:
+        if runtime_context.rm_container:
             runtime.append("--rm")
 
         if self.builder.resources.get("cudaDeviceCount"):
@@ -338,9 +340,9 @@ class DockerCommandLineJob(ContainerCommandLineJob):
 
         cidfile_path: str | None = None
         # add parameters to docker to write a container ID file
-        if runtimeContext.user_space_docker_cmd is None:
-            if runtimeContext.cidfile_dir:
-                cidfile_dir = runtimeContext.cidfile_dir
+        if runtime_context.user_space_docker_cmd is None:
+            if runtime_context.cidfile_dir:
+                cidfile_dir = runtime_context.cidfile_dir
                 if not os.path.exists(str(cidfile_dir)):
                     _logger.error(
                         "--cidfile-dir %s error:\n%s",
@@ -356,11 +358,11 @@ class DockerCommandLineJob(ContainerCommandLineJob):
                     )
                     exit(2)
             else:
-                cidfile_dir = runtimeContext.create_tmpdir()
+                cidfile_dir = runtime_context.create_tmpdir()
 
             cidfile_name = datetime.datetime.now().strftime("%Y%m%d%H%M%S-%f") + ".cid"
-            if runtimeContext.cidfile_prefix is not None:
-                cidfile_name = str(runtimeContext.cidfile_prefix + "-" + cidfile_name)
+            if runtime_context.cidfile_prefix is not None:
+                cidfile_name = str(runtime_context.cidfile_prefix + "-" + cidfile_name)
             cidfile_path = os.path.join(cidfile_dir, cidfile_name)
             runtime.append("--cidfile=%s" % cidfile_path)
         for key, value in self.environment.items():
@@ -368,7 +370,7 @@ class DockerCommandLineJob(ContainerCommandLineJob):
 
         res_req, _ = self.builder.get_requirement("ResourceRequirement")
 
-        if runtimeContext.strict_memory_limit and not user_space_docker_cmd:
+        if runtime_context.strict_memory_limit and not user_space_docker_cmd:
             ram = self.builder.resources["ram"]
             runtime.append("--memory=%dm" % ram)
         elif not user_space_docker_cmd:
@@ -381,7 +383,7 @@ class DockerCommandLineJob(ContainerCommandLineJob):
                     "assurance.",
                     self.name,
                 )
-        if runtimeContext.strict_cpu_limit and not user_space_docker_cmd:
+        if runtime_context.strict_cpu_limit and not user_space_docker_cmd:
             cpus = math.ceil(self.builder.resources["cores"])
             runtime.append(f"--cpus={cpus}")
         elif not user_space_docker_cmd:

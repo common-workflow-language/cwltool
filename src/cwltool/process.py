@@ -23,6 +23,7 @@ from collections.abc import (
     Sequence,
     Sized,
 )
+from pathlib import Path
 from importlib.resources import files
 from os import scandir
 from typing import TYPE_CHECKING, Any, Optional, Union, cast
@@ -333,7 +334,7 @@ def stage_files(
             # caller? Use a different error type and let the caller elaborate
             # it?
             raise WorkflowException(
-                f"Cannot stage {entry.source} to {entry.target}, which is "
+                f"Cannot stage {entry.resolved} to {entry.target}, which is "
                 f"outside of {require_in}. Consider adding a mandatory "
                 f"DockerRequirement to allow staging at arbitrary paths."
             )
@@ -342,7 +343,7 @@ def stage_files(
                 # Stage an existing file or directory.
                 # TODO: This will cause trouble if there are simultaneous
                 # read-only and read-write views of something.
-                ensure_non_writable(filename)
+                ensure_non_writable(entry.resolved)
                 stage_func(entry.resolved, entry.target, False)
             case "Directory" if entry.resolved.startswith(
                 "_:"
@@ -425,7 +426,13 @@ def relocateOutputs(
             for sub_obj in obj:
                 yield from _collectDirEntries(sub_obj)
 
-    def _relocate(src: str, dst: str) -> None:
+    def _relocate(src: str, dst: str, _writable: bool = False) -> None:
+        """
+        Relocate from src to dst.
+
+        :param _writable: Whether the PathMapper asked for the result to be
+            writable. Ignored.
+        """
         src = fs_access.realpath(src)
         dst = fs_access.realpath(dst)
 
@@ -471,7 +478,7 @@ def relocateOutputs(
     outfiles = list(_collectDirEntries(outputObj))
     visit_files_directories(outfiles, _realpath)
     pm = path_mapper(outfiles, "", destination_path, separateDirs=False)
-    stage_files(pm, stage_func=_relocate, symlink=False, fix_conflicts=True)
+    stage_files(pm, stage_func=_relocate, fix_conflicts=True)
 
     def _check_adjust(a_file: CWLFileType | CWLDirectoryType) -> CWLFileType | CWLDirectoryType:
         a_file["location"] = file_uri(pm.mapper(a_file["location"])[1])

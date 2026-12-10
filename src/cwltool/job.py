@@ -16,10 +16,10 @@ import threading
 import time
 import uuid
 from abc import ABCMeta, abstractmethod
-from collections.abc import Callable, Iterable, Mapping, MutableMapping, MutableSequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, MutableSequence
 from re import Match
 from threading import Timer
-from typing import IO, TYPE_CHECKING, Optional, Sequence, TextIO, Union, cast
+from typing import IO, TYPE_CHECKING, NamedTuple, Optional, Sequence, TextIO, Union, cast
 
 import psutil
 from cwl_utils.types import CWLDirectoryType, CWLFileType, CWLObjectType, CWLOutputType
@@ -651,28 +651,28 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
             """
             outside: str
             inside: str
-            writeable: bool
+            writable: bool
 
         def __init__(self) -> None:
             """
             Make a new empty plan.
             """
 
-            self._mounts: list[Mount] = []
+            self._mounts: list[ContainerCommandLineJob.MountPlan.Mount] = []
 
-        def add(self, outside: str, inside: str, writeable: bool = False) -> None:
+        def add(self, outside: str, inside: str, writable: bool = False) -> None:
             """
             Plan to mount something into the container.
             """
-            self._mounts.append(Mount(outside, inside, writeable))
+            self._mounts.append(ContainerCommandLineJob.MountPlan.Mount(outside, inside, writable))
 
         def make_all_writable(self) -> None:
             """
             Make all mounts writable.
             """
-            self._mounts = [Mount(m.outside, m.inside, True)] for m in self._mounts]
+            self._mounts = [ContainerCommandLineJob.MountPlan.Mount(m.outside, m.inside, True) for m in self._mounts]
 
-        def __iter__(self) -> Iterable[Mount]:
+        def __iter__(self) -> Iterator[ContainerCommandLineJob.MountPlan.Mount]:
             """
             Allow iterating over contained mounts.
             """

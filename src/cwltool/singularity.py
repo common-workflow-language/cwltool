@@ -1,6 +1,8 @@
 """Support for executing Docker format containers using Singularity {2,3}.x or Apptainer 1.x."""
 
+import csv
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -11,6 +13,7 @@ import shutil
 import sys
 import threading
 from collections.abc import Callable, MutableMapping, MutableSequence
+from io import StringIO  # pylint: disable=redefined-builtin
 from pathlib import Path
 from subprocess import check_call, check_output, run  # nosec
 from typing import Sequence, cast
@@ -29,6 +32,7 @@ from .errors import WorkflowException
 from .job import ContainerCommandLineJob
 from .loghandler import _logger
 from .pathmapper import MapperEnt, PathMapper
+from .process import stage_files
 from .singularity_utils import singularity_supports_userns
 from .utils import create_tmp_dir, ensure_non_writable, ensure_writable
 
@@ -474,9 +478,6 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         Get arguments for mounting something in the container.
 
         The mounted thing is required to exist before the container is started.
-        
-        This is a helper for implementing more specific methods, which a user
-        should be calling instead.
         """
         
         if is_version_3_9_or_newer():
@@ -513,7 +514,7 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         }
 
     def create_runtime(
-        self, env: MutableMapping[str, str], runtime_context: RuntimeContext
+        self, container_id: str, env: MutableMapping[str, str], runtime_context: RuntimeContext
     ) -> tuple[Sequence[str], str | None]:
         """Return the Singularity runtime list of commands and options."""
         any_path_okay = self.builder.get_requirement("DockerRequirement")[1] or False
@@ -534,7 +535,7 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         else:
             runtime.append("--pid")
 
-        mounts = MountPlan()
+        mounts = ContainerCommandLineJob.MountPlan()
 
         container_HOME: str | None = None
         if is_version_3_1_or_newer():
@@ -557,19 +558,21 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         mounts.add(
             os.path.realpath(self.tmpdir), self.CONTAINER_TMPDIR, writable=True
         )
+
+        temp_path_factory = functools.partial(self.make_temp_path_for, runtime_context.tmpdir_prefix)
         
         stage_files(
             self.pathmapper,
             mounts.add,
             secret_store=runtime_context.secret_store,
-            temp_resolved_for_target=functools.partial(self.make_temp_path_for, runtime_context.tmpdir_prefix),
+            temp_resolved_for_target=temp_path_factory,
         )
         if self.generatemapper is not None:
             stage_files(
                 self.generatemapper,
                 mounts.add,
                 secret_store=runtime_context.secret_store,
-                temp_resolved_for_target=functools.partial(self.make_temp_path_for, runtime_context.tmpdir_prefix),
+                temp_resolved_for_target=temp_path_factory,
                 require_in = None if any_path_okay else self.builder.outdir, 
             )
 
@@ -605,4 +608,7 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         if container_HOME:
             # Restore HOME if we removed it above.
             self.environment["HOME"] = container_HOME
+
+        runtime.append(container_id)
+
         return (runtime, None)

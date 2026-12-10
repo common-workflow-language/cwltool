@@ -5,23 +5,19 @@ from cwltool.docker import DockerCommandLineJob
 
 def test_docker_append_volume_read_only(mocker: Any) -> None:
     mocker.patch("os.mkdir")
-    runtime = ["runtime"]
     characters = ":,\"'"
-    DockerCommandLineJob.append_volume(runtime, "/source" + characters, "/target" + characters)
-    assert runtime == [
-        "runtime",
+    args = DockerCommandLineJob._volume_arguments("/source" + characters, "/target" + characters)
+    assert args == [
         "--mount=type=bind," '"source=/source:,""\'",' '"target=/target:,""\'",' "readonly",
     ]
 
 
 def test_docker_append_volume_read_write(mocker: Any) -> None:
     mocker.patch("os.mkdir")
-    runtime = ["runtime"]
     characters = ":,\"'"
-    DockerCommandLineJob.append_volume(
-        runtime, "/source" + characters, "/target" + characters, True
+    args = DockerCommandLineJob._volume_arguments(
+        "/source" + characters, "/target" + characters, True
     )
-    assert runtime == [
-        "runtime",
+    assert args == [
         "--mount=type=bind," '"source=/source:,""\'",' '"target=/target:,""\'"',
     ]
