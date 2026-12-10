@@ -214,14 +214,19 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         raise WorkflowException("Docker image %s not found" % r["dockerImageId"])
 
     @staticmethod
-    def append_volume(
-        runtime: list[str],
-        source: str,
-        target: str,
-        writable: bool = False,
-        skip_mkdirs: bool = False,
-    ) -> None:
-        """Add binding arguments to the runtime list."""
+    def _volume_arguments(source: str, target: str, writable: bool = False) -> Sequence[str]:
+        """
+        Get arguments for mounting something in the container.
+
+        The mounted thing is required to exist before the container is started.
+        
+        This is a helper for implementing more specific methods, which a user
+        should be calling instead.
+        """
+
+        # Stop if we wouldn't be able to see the thing to mount
+        _check_docker_machine_path(source)
+
         options = [
             "type=bind",
             "source=" + source,
@@ -232,73 +237,7 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         output = StringIO()
         csv.writer(output).writerow(options)
         mount_arg = output.getvalue().strip()
-        runtime.append(f"--mount={mount_arg}")
-        # Unlike "--volume", "--mount" will fail if the volume doesn't already exist.
-        if (not skip_mkdirs) and (not os.path.exists(source)):
-            os.makedirs(source)
-
-    def add_file_or_directory_volume(
-        self, runtime: list[str], volume: MapperEnt, host_outdir_tgt: str | None
-    ) -> None:
-        """Append volume a file/dir mapping to the runtime option list."""
-        if not volume.resolved.startswith("_:"):
-            _check_docker_machine_path(volume.resolved)
-            self.append_volume(runtime, volume.resolved, volume.target)
-
-    def add_writable_file_volume(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> None:
-        """Append a writable file mapping to the runtime option list."""
-        if self.inplace_update:
-            self.append_volume(runtime, volume.resolved, volume.target, writable=True)
-        else:
-            if host_outdir_tgt:
-                # shortcut, just copy to the output directory
-                # which is already going to be mounted
-                if not os.path.exists(os.path.dirname(host_outdir_tgt)):
-                    os.makedirs(os.path.dirname(host_outdir_tgt))
-                shutil.copy(volume.resolved, host_outdir_tgt)
-            else:
-                tmpdir = create_tmp_dir(tmpdir_prefix)
-                file_copy = os.path.join(tmpdir, os.path.basename(volume.resolved))
-                shutil.copy(volume.resolved, file_copy)
-                self.append_volume(runtime, file_copy, volume.target, writable=True)
-            ensure_writable(host_outdir_tgt or file_copy)
-
-    def add_writable_directory_volume(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> None:
-        """Append a writable directory mapping to the runtime option list."""
-        if volume.resolved.startswith("_:"):
-            # Synthetic directory that needs creating first
-            if not host_outdir_tgt:
-                new_dir = os.path.join(
-                    create_tmp_dir(tmpdir_prefix),
-                    os.path.basename(volume.target),
-                )
-                self.append_volume(runtime, new_dir, volume.target, writable=True)
-            elif not os.path.exists(host_outdir_tgt):
-                os.makedirs(host_outdir_tgt)
-        else:
-            if self.inplace_update:
-                self.append_volume(runtime, volume.resolved, volume.target, writable=True)
-            else:
-                if not host_outdir_tgt:
-                    tmpdir = create_tmp_dir(tmpdir_prefix)
-                    new_dir = os.path.join(tmpdir, os.path.basename(volume.resolved))
-                    shutil.copytree(volume.resolved, new_dir)
-                    self.append_volume(runtime, new_dir, volume.target, writable=True)
-                else:
-                    shutil.copytree(volume.resolved, host_outdir_tgt)
-                ensure_writable(host_outdir_tgt or new_dir)
+        return [f"--mount={mount_arg}"]
 
     def _required_env(self) -> dict[str, str]:
         # spec currently says "HOME must be set to the designated output
@@ -326,12 +265,23 @@ class DockerCommandLineJob(ContainerCommandLineJob):
             runtime = [self.docker_exec, "run", "-i"]
         if runtimeContext.podman:
             runtime.append("--userns=keep-id")
-        self.append_volume(
-            runtime, os.path.realpath(self.outdir), self.builder.outdir, writable=True
+
+        mounts = MountPlan()
+        mounts.add(
+            os.path.realpath(self.outdir), self.builder.outdir, writable=True
         )
-        self.append_volume(
-            runtime, os.path.realpath(self.tmpdir), self.CONTAINER_TMPDIR, writable=True
+        mounts.add(
+            os.path.realpath(self.tmpdir), self.CONTAINER_TMPDIR, writable=True
         )
+        stage_files(
+            self.pathmapper,
+            mounts.add,
+            secret_store=runtimeContext.secret_store,
+            target_vfs: Callable[[str], str] = lambda x: x,
+            temp_resolved_for_target: Callable[[str], str] = lambda x: x,
+            in_place_update: bool = False,
+        )
+
         self.add_volumes(
             self.pathmapper,
             runtime,

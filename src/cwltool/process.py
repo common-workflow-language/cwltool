@@ -70,6 +70,7 @@ from .utils import (
     adjustDirObjs,
     aslist,
     cmp_like_py2,
+    ensure_non_writable,
     ensure_writable,
     get_listing,
     normalizeFilesDirs,
@@ -230,17 +231,16 @@ def shortname(inputid: str) -> str:
         return d.fragment.split("/")[-1]
     return d.path.split("/")[-1]
 
-# TODO: Need to adapt stage_func to accept a writable flag so we can use it to collect the read-only and writable mounts.
 def stage_files(
     pathmapper: PathMapper,
-    stage_func: Callable[[str, str], None] | None = None,
+    stage_func: Callable[[str, str, bool], None] | None = None,
     ignore_writable: bool = False,
     recursive: bool = False,
     secret_store: SecretStore | None = None,
     fix_conflicts: bool = False, 
-    target_vfs: Callable[[str], str] = lambda x: x,
     temp_resolved_for_target: Callable[[str], str] = lambda x: x,
     in_place_update: bool = False,
+    require_in: str | None = None,
 ) -> None:
     """
     Link or copy files to their targets. Create them as needed.
@@ -253,8 +253,13 @@ def stage_files(
     CreateWritableFile.
 
     :param stage_func: Function to call to stage a resolved path to a target
-        path. Receives untranslated target paths. If not provided, symlinks are
-        created.
+        path, with a writability flag. Responsible for ensuring any necessary
+        levels of directories are created to hold the target path. If not
+        provided, symlinks are created at the target paths on the current
+        filesystem.
+
+    :param ignore_writable: If set, do not operate on files or directories that
+        would be writeable.
 
     :param recursive: If set, process children of PathMapper entries. By
         default, the PathMapper is asked to exclude children.
@@ -262,30 +267,31 @@ def stage_files(
     :param fix_conflicts: If set, fix target path collisions and update the
         PathMapper.
 
-    :param target_vfs: Translate all filesystem accesses to target paths
-        through this function. Untranslated paths will be passed to stage_func.
-
     :param temp_resolved_for_target: Function to get a resolved path to create
-        a file or directory at for a given target path. The result may be the same
-        as the target_vfs result for the target path, and will be updated into
-        the PathMapper as the new resolved path.
+        a file or directory at for a given target path. The result will be
+        updated into the PathMapper as the new resolved path.
 
     :param in_place_update: If True use originals instead of writable copies
         for WritableFile and WritableDirectory.
 
+    :param require_in: If set, raise an exception if anything would be staged
+        to a target path outside the given path. The problem will be blamed on
+        a lack of a DockerRequeirment.
+
     :raises WorkflowException: if there is a file staging conflict that is not
-        fixed.
+        fixed, or if a file would be staged to a target that is out of bounds.
     """
 
-    def stage_symlink(resolved: str, target: str) -> None:
+    def stage_symlink(resolved: str, target: str, _writable: bool) -> None:
         """
         Make a symlink at target that points to resolved.
 
-        Target will be translated through target_vfs() first.
-
         If the target and resolved paths are already the same, does nothing.
+
+        Ignores writability flag.
         """
-        target = target_vfs(target)
+        if not os.path.exists(os.path.dirname(target)):
+            os.makedirs(os.path.dirname(target))
         if os.path.abspath(resolved) != os.path.abspath(target):
             os.symlink(resolved, target)
 
@@ -321,36 +327,48 @@ def stage_files(
     for key, entry in list(items):
         if not entry.staged:
             continue
-        if not os.path.exists(os.path.dirname(target_vfs(entry.target))):
-            os.makedirs(os.path.dirname(target_vfs(entry.target)))
+        if require_in is not None and not Path(entry.target).is_relative_to(require_in):
+            # TODO: Mention $(runtime.outdir) ? Find a way to get it from the
+            # caller? Use a different error type and let the caller elaborate
+            # it?
+            raise WorkflowException(
+                f"Cannot stage {entry.source} to {entry.target}, which is "
+                f"outside of {require_in}. Consider adding a mandatory "
+                f"DockerRequirement to allow staging at arbitrary paths."
+            )
         match entry.type:
             case "File" | "Directory" if os.path.exists(entry.resolved):
-                # Stage an existing file or directory
-                stage_func(entry.resolved, entry.target)
-            case "Directory" if not os.path.exists(target_vfs(entry.target)) and entry.resolved.startswith(
+                # Stage an existing file or directory.
+                # TODO: This will cause trouble if there are simultaneous
+                # read-only and read-write views of something.
+                ensure_non_writable(filename)
+                stage_func(entry.resolved, entry.target, False)
+            case "Directory" if entry.resolved.startswith(
                 "_:"
             ):
+                # TODO: Do we really need to check for existence of the target directory already?
+                
                 # Create a directory
                 copy_path = temp_resolved_for_target(entry.target)
                 os.makedirs(copy_path)
                 pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
-                stage_func(copy_path, entry.target)
+                stage_func(copy_path, entry.target, False)
             case "WritableFile" if not ignore_writable:
                 if in_place_update:
                     # Stage directly
-                    stage_func(entry.resolved, entry.target)
+                    stage_func(entry.resolved, entry.target, True)
                 else:
                     # Make a writable copy
                     copy_path = temp_resolved_for_target(entry.target)
                     shutil.copy(entry.resolved, copy_path)
                     ensure_writable(copy_path)
                     pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
-                    stage_func(copy_path, entry.target)
+                    stage_func(copy_path, entry.target, True)
 
             case "WritableDirectory" if not ignore_writable:
                 if in_place_update:
                     # Stage directly
-                    stage_func(entry.resolved, entry.target)
+                    stage_func(entry.resolved, entry.target, True)
                 else:
                     copy_path = temp_resolved_for_target(entry.target)
                     if entry.resolved.startswith("_:"):
@@ -363,7 +381,7 @@ def stage_files(
                     # Record update
                     pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
                     # Stage
-                    stage_func(copy_path, entry.target)
+                    stage_func(copy_path, entry.target, True)
             case "CreateFile" | "CreateWritableFile" as etype:
                 copy_path = temp_resolved_for_target(entry.target)
                 with open(copy_path, "w") as new:
@@ -372,11 +390,11 @@ def stage_files(
                     else:
                         new.write(entry.resolved)
                 if etype == "CreateFile":
-                    os.chmod(copy_path, stat.S_IRUSR)  # Read only
+                    ensure_non_writable(copy_path)
                 else:  # it is a "CreateWritableFile"
-                    ensure_writable(target_vfs(entry.target))
+                    ensure_writable(copy_path)
                 pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
-                stage_func(copy_path, entry.target)
+                stage_func(copy_path, entry.target, etype == "CreateWritableFile")
 
 
 def relocateOutputs(

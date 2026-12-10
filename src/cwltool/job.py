@@ -70,6 +70,11 @@ def relink_initialworkdir(
     container_outdir: str,
     inplace_update: bool = False,
 ) -> None:
+    """
+    Replace files, links, and directories already created in the initial
+    working directory with symlinks, when they do not need to be independent
+    copies.
+    """
     for _, vol in pathmapper.items_exclude_children():
         if not vol.staged:
             continue
@@ -599,15 +604,14 @@ class CommandLineJob(JobBase):
         stage_files(
             self.pathmapper,
             ignore_writable=True,
-            symlink=True,
             secret_store=runtimeContext.secret_store,
         )
         if self.generatemapper is not None:
             stage_files(
                 self.generatemapper,
                 ignore_writable=self.inplace_update,
-                symlink=True,
                 secret_store=runtimeContext.secret_store,
+                require_in=self.builder.outdir,
             )
             relink_initialworkdir(
                 self.generatemapper,
@@ -640,6 +644,27 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
         """
         Class representing a plan for how to mount things into a container.
         """
+
+        class Mount(NamedTuple):
+            """
+            Represents a single planned mount into a container.
+            """
+            outside: str
+            inside: str
+            writeable: bool
+
+        def __init__(self) -> None:
+            """
+            Make a new empty plan.
+            """
+
+            self._mounts: list[Mount] = []
+
+        def add(self, outside: str, inside: str, writeable: bool = False) -> None:
+            """
+            Plan to mount something into the container.
+            """
+            self._mounts.append(Mount(outside, inside, writeable))
         
 
     CONTAINER_TMPDIR: str = "/tmp"  # nosec
@@ -674,39 +699,12 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
     def _volume_arguments(source: str, target: str, writable: bool = False) -> Sequence[str]:
         """
         Get arguments for mounting something in the container.
+
+        The mounted thing is required to exist before the container is started.
         
         This is a helper for implementing more specific methods, which a user
         should be calling instead.
         """
-
-    @abstractmethod
-    def _file_or_directory_volume_arguments(
-        self, volume: MapperEnt, host_outdir_tgt: str | None
-    ) -> Sequence[str]:
-        """
-        Get arguments for mounting a file or directory.
-        
-        The mount will be read-only.
-        """
-
-    @abstractmethod
-    def _writable_file_volume_arguments(
-        self,
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> Sequence[str]:
-        """Get arguments for mounting a writable file."""
-
-    @abstractmethod
-    def _writable_directory_volume_arguments(
-        self,
-        runtime: list[str],
-        volume: MapperEnt,
-        host_outdir_tgt: str | None,
-        tmpdir_prefix: str,
-    ) -> Sequence[str]:
-        """Get arguments for mounting a writable directory."""
 
     def _preserve_environment_on_containers_warning(
         self, varnames: Iterable[str] | None = None
@@ -723,7 +721,17 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
             "container, be non-portable, and/or affect reproducibility."
         )
     
-    
+   
+    def target_vfs(self, in_container_path: str) -> str:
+        """
+        Return the out-of-container path where we would put a file to have it appear at the given path in the container.
+        """
+
+        container_outdir = self.builder.outdir
+        if in_container_path.startswith(container_outdir + "/"):
+            return os.path.join(self.outdir, in_container_path[len(container_outdir) + 1 :])
+
+
     def create_files(
         self,
         pathmapper: PathMapper,
