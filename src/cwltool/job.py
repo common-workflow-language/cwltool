@@ -665,6 +665,18 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
             Plan to mount something into the container.
             """
             self._mounts.append(Mount(outside, inside, writeable))
+
+        def make_all_writable(self) -> None:
+            """
+            Make all mounts writable.
+            """
+            self._mounts = [Mount(m.outside, m.inside, True)] for m in self._mounts]
+
+        def __iter__(self) -> Iterable[Mount]:
+            """
+            Allow iterating over contained mounts.
+            """
+            return iter(self._mounts)
         
 
     CONTAINER_TMPDIR: str = "/tmp"  # nosec
@@ -722,125 +734,26 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
         )
     
    
-    def target_vfs(self, in_container_path: str) -> str:
+    def make_temp_path_for(self, tmpdir_prefix: str, in_container_path: str) -> str:
         """
-        Return the out-of-container path where we would put a file to have it appear at the given path in the container.
+        Return the out-of-container path where we would put a temporary file we
+        want to appear at the given in-container path.
+
+        Assumes the container outdir mount will exist.
         """
 
         container_outdir = self.builder.outdir
         if in_container_path.startswith(container_outdir + "/"):
-            return os.path.join(self.outdir, in_container_path[len(container_outdir) + 1 :])
-
-
-    def create_files(
-        self,
-        pathmapper: PathMapper,
-        tmpdir_prefix: str,
-        secret_store: SecretStore | None = None,
-        any_path_okay: bool = False,
-    ) -> None:
-        """
-        Create files requested by the given PathMapper.
-
-        Updates the PathMapper to map to the paths at which the files were created.
-        """
-        container_outdir = self.builder.outdir
-        for key, vol in (itm for itm in pathmapper.items() if itm[1].staged):
-            # Determine the host path of the file if it is within the host
-            # outdir, or None if the file is not within the host outdir.
-            host_outdir_tgt: str | None = None
-            if vol.target.startswith(container_outdir + "/"):
-                host_outdir_tgt = os.path.join(self.outdir, vol.target[len(container_outdir) + 1 :])
-            
-            if vol.type in ("CreateFile", "CreateWritableFile"):
-                # Create the file
-                if not host_outdir_tgt:
-                    new_file = os.path.join(
-                        create_tmp_dir(tmpdir_prefix),
-                        os.path.basename(volume.target),
-                    )
-                writable = True if volume.type == "CreateWritableFile" else False
-                contents = volume.resolved
-                if secret_store:
-                    contents = cast(str, secret_store.retrieve(volume.resolved))
-                filename = host_outdir_tgt or new_file
-                dirname = os.path.dirname(filename)
-                if not os.path.exists(dirname):
-                    os.makedirs(dirname)
-                with open(filename, "w") as file_literal:
-                    file_literal.write(contents)
-
-                # Make sure it has the right writability
-                if writable:
-                    ensure_writable(filename)
-                else:
-                    ensure_non_writable(filename)
-                
-                if not host_outdir_tgt:
-                    # Add the volume
-                    self.append_volume(runtime, new_file, volume.target, writable=writable)
-                
-                # Remember where it is
-                pathmapper.update(key, filename, vol.target, vol.type, vol.staged)
-
-
-    def add_volumes(
-        self,
-        pathmapper: PathMapper,
-        runtime: list[str],
-        tmpdir_prefix: str,
-        secret_store: SecretStore | None = None,
-        any_path_okay: bool = False,
-    ) -> None:
-        """Append volume mappings to the runtime option list."""
-        container_outdir = self.builder.outdir
-        for key, vol in (itm for itm in pathmapper.items() if itm[1].staged):
-            host_outdir_tgt: str | None = None
-            if vol.target.startswith(container_outdir + "/"):
-                host_outdir_tgt = os.path.join(self.outdir, vol.target[len(container_outdir) + 1 :])
-            if not host_outdir_tgt and not any_path_okay:
-                raise WorkflowException(
-                    "No mandatory DockerRequirement, yet path is outside "
-                    "the designated output directory, also know as "
-                    "$(runtime.outdir): {}".format(vol)
-                )
-            match vol.type:
-                case "File" | "Directory":
-                    self.add_file_or_directory_volume(runtime, vol, host_outdir_tgt)
-                case "WritableFile":
-                    self.add_writable_file_volume(runtime, vol, host_outdir_tgt, tmpdir_prefix)
-                case "WritableDirectory":
-                    self.add_writable_directory_volume(runtime, vol, host_outdir_tgt, tmpdir_prefix)
-                case "CreateFile" | "CreateWritableFile":
-                    # Create the file
-                    if not host_outdir_tgt:
-                        new_file = os.path.join(
-                            create_tmp_dir(tmpdir_prefix),
-                            os.path.basename(volume.target),
-                        )
-                    writable = True if volume.type == "CreateWritableFile" else False
-                    contents = volume.resolved
-                    if secret_store:
-                        contents = cast(str, secret_store.retrieve(volume.resolved))
-                    filename = host_outdir_tgt or new_file
-                    dirname = os.path.dirname(filename)
-                    if not os.path.exists(dirname):
-                        os.makedirs(dirname)
-                    with open(filename, "w") as file_literal:
-                        file_literal.write(contents)
-
-                    # Make sure it has the right writability
-                    if writable:
-                        ensure_writable(filename)
-                    else:
-                        ensure_non_writable(filename)
-                    
-                    if not host_outdir_tgt:
-                        # Add the volume
-                        self.append_volume(runtime, new_file, volume.target, writable=writable)
-                    
-                    # Remember where it is
-                    pathmapper.update(key, filename, vol.target, vol.type, vol.staged)
+            # We can work in-place in the outdir.
+            host_outdir_tgt = os.path.join(self.outdir, in_container_path[len(container_outdir) + 1 :])
+            return host_outdir_tgt
+        else:
+            # We need to work somewhere else.
+            new_file = os.path.join(
+                create_tmp_dir(tmpdir_prefix),
+                os.path.basename(in_container_path),
+            )
+            return new_file
 
     def run(
         self,

@@ -277,30 +277,37 @@ class DockerCommandLineJob(ContainerCommandLineJob):
             self.pathmapper,
             mounts.add,
             secret_store=runtimeContext.secret_store,
-            target_vfs: Callable[[str], str] = lambda x: x,
-            temp_resolved_for_target: Callable[[str], str] = lambda x: x,
-            in_place_update: bool = False,
-        )
-
-        self.add_volumes(
-            self.pathmapper,
-            runtime,
-            any_path_okay=True,
-            secret_store=runtimeContext.secret_store,
-            tmpdir_prefix=runtimeContext.tmpdir_prefix,
+            temp_resolved_for_target=functools.partial(self.make_temp_path_for, runtimeContext.tmpdir_prefix),
         )
         if self.generatemapper is not None:
-            self.add_volumes(
+            stage_files(
                 self.generatemapper,
-                runtime,
-                any_path_okay=any_path_okay,
+                mounts.add,
                 secret_store=runtimeContext.secret_store,
-                tmpdir_prefix=runtimeContext.tmpdir_prefix,
+                temp_resolved_for_target=functools.partial(self.make_temp_path_for, runtimeContext.tmpdir_prefix),
+                require_in = None if any_path_okay else self.builder.outdir, 
             )
 
+        # TODO: Deduplicate (and link?) mounts where we mounted from a temp
+        # directory but actaully the enclosing tempdir is already mounted.
+
         if user_space_docker_cmd:
-            runtime = [x.replace(":ro", "") for x in runtime]
-            runtime = [x.replace(":rw", "") for x in runtime]
+            # TODO: Some user-space Docker implementations must not support
+            # read-only mounts. We should explain which.
+            # TODO: If we could get the instance to know if there would be a
+            # user-space Docker command, we could roll this into
+            # _volume_arguments().
+            mounts.make_all_writable()
+
+        # TODO: Figure out if we're actually Singularity <3.4, and if so sopy
+        # things to work around the lack of overlapping mounts. 
+
+        # TODO: Condense mounts to a reasonable number, copying things or
+        # mounting parents and linking as needed.
+
+        for mount in mounts:
+            # Serialize all the mounts to command-line arguments
+            runtime.extend(self._volume_arguments(mount.outside, mount.inside, mount.writable))
 
         runtime.append("--workdir=%s" % (self.builder.outdir))
         if not user_space_docker_cmd:

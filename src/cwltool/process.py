@@ -269,7 +269,8 @@ def stage_files(
 
     :param temp_resolved_for_target: Function to get a resolved path to create
         a file or directory at for a given target path. The result will be
-        updated into the PathMapper as the new resolved path.
+        updated into the PathMapper as the new resolved path. By default, the
+        target path is used, on the current filesystem.
 
     :param in_place_update: If True use originals instead of writable copies
         for WritableFile and WritableDirectory.
