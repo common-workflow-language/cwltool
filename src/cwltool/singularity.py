@@ -29,7 +29,7 @@ from .builder import Builder
 from .context import RuntimeContext
 from .docker import DockerCommandLineJob
 from .errors import WorkflowException
-from .job import ContainerCommandLineJob
+from .job import ContainerCommandLineJob, MountPlan
 from .loghandler import _logger
 from .pathmapper import MapperEnt, PathMapper
 from .process import stage_files
@@ -535,7 +535,7 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
         else:
             runtime.append("--pid")
 
-        mounts = ContainerCommandLineJob.MountPlan()
+        mounts = MountPlan()
 
         container_HOME: str | None = None
         if is_version_3_1_or_newer():

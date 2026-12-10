@@ -637,47 +637,48 @@ class CommandLineJob(JobBase):
 
 CONTROL_CODE_RE = r"\x1b\[[0-9;]*[a-zA-Z]"
 
+class Mount(NamedTuple):
+    """
+    Represents a single planned mount into a container.
+    """
+    outside: str
+    inside: str
+    writable: bool
+
+
+class MountPlan:
+    """
+    Class representing a plan for how to mount things into a container.
+    """
+
+   
+    def __init__(self) -> None:
+        """
+        Make a new empty plan.
+        """
+
+        self._mounts: list[Mount] = []
+
+    def add(self, outside: str, inside: str, writable: bool = False) -> None:
+        """
+        Plan to mount something into the container.
+        """
+        self._mounts.append(Mount(outside, inside, writable))
+
+    def make_all_writable(self) -> None:
+        """
+        Make all mounts writable.
+        """
+        self._mounts = [Mount(m.outside, m.inside, True) for m in self._mounts]
+
+    def __iter__(self) -> Iterator[Mount]:
+        """
+        Allow iterating over contained mounts.
+        """
+        return iter(self._mounts)
+
 class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
     """Commandline job using containers."""
-
-    class MountPlan:
-        """
-        Class representing a plan for how to mount things into a container.
-        """
-
-        class Mount(NamedTuple):
-            """
-            Represents a single planned mount into a container.
-            """
-            outside: str
-            inside: str
-            writable: bool
-
-        def __init__(self) -> None:
-            """
-            Make a new empty plan.
-            """
-
-            self._mounts: list[ContainerCommandLineJob.MountPlan.Mount] = []
-
-        def add(self, outside: str, inside: str, writable: bool = False) -> None:
-            """
-            Plan to mount something into the container.
-            """
-            self._mounts.append(ContainerCommandLineJob.MountPlan.Mount(outside, inside, writable))
-
-        def make_all_writable(self) -> None:
-            """
-            Make all mounts writable.
-            """
-            self._mounts = [ContainerCommandLineJob.MountPlan.Mount(m.outside, m.inside, True) for m in self._mounts]
-
-        def __iter__(self) -> Iterator[ContainerCommandLineJob.MountPlan.Mount]:
-            """
-            Allow iterating over contained mounts.
-            """
-            return iter(self._mounts)
-        
 
     CONTAINER_TMPDIR: str = "/tmp"  # nosec
 

@@ -21,7 +21,7 @@ from .builder import Builder
 from .context import RuntimeContext
 from .docker_id import docker_vm_id
 from .errors import WorkflowException
-from .job import ContainerCommandLineJob
+from .job import ContainerCommandLineJob, MountPlan
 from .loghandler import _logger
 from .pathmapper import MapperEnt, PathMapper
 from .process import stage_files
@@ -265,7 +265,7 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         if runtime_context.podman:
             runtime.append("--userns=keep-id")
 
-        mounts = ContainerCommandLineJob.MountPlan()
+        mounts = MountPlan()
         mounts.add(
             os.path.realpath(self.outdir), self.builder.outdir, writable=True
         )
