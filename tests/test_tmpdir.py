@@ -311,9 +311,7 @@ def test_dockerfile_singularity_build(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
 
 @needs_singularity
-def test_singularity_get_image_from_sandbox(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_singularity_get_image_from_sandbox(tmp_path: Path) -> None:
     """Test that SingularityCommandLineJob.get_image correctly handle sandbox image."""
 
     (tmp_path / "out").mkdir(exist_ok=True)
@@ -358,9 +356,6 @@ def test_singularity_get_image_from_sandbox(
     image_path.mkdir()
 
     # directory exists but is not an image
-    monkeypatch.setattr(
-        "cwltool.singularity._inspect_singularity_sandbox_image", lambda *args, **kwargs: False
-    )
     req = {"class": "DockerRequirement", "dockerPull": f"{image_path}"}
     res = SingularityCommandLineJob(builder, {}, default_make_path_mapper, [], [], "").get_image(
         req,
@@ -371,10 +366,8 @@ def test_singularity_get_image_from_sandbox(
     assert req["dockerPull"] == f"{image_path}"
     assert res is False
 
-    # directory exists and is an image:
-    monkeypatch.setattr(
-        "cwltool.singularity._inspect_singularity_sandbox_image", lambda *args, **kwargs: True
-    )
+    # directory exists and is a sandbox image:
+    (image_path / ".singularity.d").mkdir()
     req = {"class": "DockerRequirement", "dockerPull": f"{image_path}"}
     res = SingularityCommandLineJob(builder, {}, default_make_path_mapper, [], [], "").get_image(
         req,
@@ -442,9 +435,7 @@ def test_singularity_image_base_path(
         "singularity",
     )
 
-    monkeypatch.setattr(
-        "cwltool.singularity._inspect_singularity_sandbox_image", lambda *args, **kwargs: True
-    )
+    (image_path / ".singularity.d").mkdir()
 
     initial_requirements = {"class": "DockerRequirement", "dockerPull": "alpine"}
     requirements1 = copy.deepcopy(initial_requirements)
