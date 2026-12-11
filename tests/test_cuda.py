@@ -103,7 +103,8 @@ def test_cuda_docker_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     builder = _makebuilder(cudaReq)
     job = DockerCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
     runtime, cidfile_path = job.create_runtime({}, runtime_context)
-    assert "--gpus=all" in runtime
+    assert "--gpus" in runtime
+    assert '"device=0"' in runtime
 
 
 def test_cuda_podman_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,13 +120,13 @@ def test_cuda_podman_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     builder = _makebuilder(cudaReq)
     job = DockerCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
     runtime, cidfile_path = job.create_runtime({}, runtime_context)
-    assert "--device=nvidia.com/gpu=all" in runtime
+    assert "--device=nvidia.com/gpu=0" in runtime
 
     monkeypatch.setattr(docker, "docker_is_podman", lambda: False)
     runtime_context = RuntimeContext({"podman": True})
     job = PodmanCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
     runtime, cidfile_path = job.create_runtime({}, runtime_context)
-    assert "--device=nvidia.com/gpu=all" in runtime
+    assert "--device=nvidia.com/gpu=0" in runtime
 
 
 @mock.patch("subprocess.check_output")

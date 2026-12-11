@@ -396,14 +396,16 @@ class DockerCommandLineJob(ContainerCommandLineJob):
         if runtimeContext.rm_container:
             runtime.append("--rm")
 
-        if self.builder.resources.get("cudaDeviceCount"):
+        if device_count := self.builder.resources.get("cudaDeviceCount"):
             if runtimeContext.podman or docker_is_podman():
                 # No longer necessary with Podman 5, but Podman 4 is still in Ubuntu LTS
-                runtime.append("--device=nvidia.com/gpu=all")
+                for idx in range(device_count):
+                    runtime.append(f"--device=nvidia.com/gpu={idx}")
             else:
-                # Exposing all GPUs doesn't imply using all GPUs, and the syntax of --gpus
-                # is not at all compatible with cudaDeviceCount
-                runtime.append("--gpus=all")
+                # Explicitly enumerate GPU devices (weird quoting required because this
+                # gets parsed by a CSV parser internally to docker somewhere)
+                devices = ",".join(str(x) for x in range(device_count))
+                runtime.extend(["--gpus", f'"device={devices}"'])
 
         cidfile_path: str | None = None
         # add parameters to docker to write a container ID file
