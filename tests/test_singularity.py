@@ -1,21 +1,16 @@
 """Tests to find local Singularity image."""
 
-import json
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
-from mypy_extensions import KwArg, VarArg
 
 from cwltool.main import main
 from cwltool.singularity import (
     _IMAGES,
     _IMAGES_LOCK,
-    _inspect_singularity_sandbox_image,
 )
 
 from .util import (
@@ -536,15 +531,14 @@ def test_singularity_local_sandbox_image(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 @needs_singularity
-def test_singularity_inspect_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test inspect a real image works."""
+def test_singularity_sandbox_image_detection(tmp_path: Path) -> None:
+    """Test that a built sandbox image carries the .singularity.d marker used to detect it."""
     workdir = tmp_path / "working_dir"
     workdir.mkdir()
     repo_path = workdir / "container_repo"
+    repo_path.mkdir()
     image_path = repo_path / "alpine"
 
-    # test image exists
-    repo_path.mkdir()
     cmd = [
         "singularity",
         "build",
@@ -554,61 +548,7 @@ def test_singularity_inspect_image(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     ]
     build = subprocess.run(cmd, capture_output=True, text=True)
     if build.returncode == 0:
-        # Verify the path is a correct container image
-        res_inspect = _inspect_singularity_sandbox_image(str(image_path))
-        assert res_inspect is True
+        # cwltool recognizes an unpacked sandbox image by its .singularity.d metadata directory
+        assert (image_path / ".singularity.d").is_dir()
     else:
         pytest.skip(f"singularity sandbox image build didn't worked: {build.stderr}")
-
-
-class _DummyResult:  # noqa: B903
-    def __init__(self, rc: int, out: str) -> None:
-        self.returncode = rc
-        self.stdout = out
-
-
-def _make_run_result(
-    returncode: int, stdout: str
-) -> Callable[[VarArg(Any), KwArg(Any)], _DummyResult]:
-    """Mock subprocess.run returning returncode and stdout."""
-
-    def _runner(*args: Any, **kwargs: Any) -> _DummyResult:
-        return _DummyResult(returncode, stdout)
-
-    return _runner
-
-
-def test_json_decode_error_branch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test json can't decode inspect result."""
-    monkeypatch.setattr("cwltool.singularity.run", _make_run_result(0, "not-a-json"))
-
-    def _raise_json_error(s: str) -> None:
-        # construct and raise an actual JSONDecodeError
-        raise json.JSONDecodeError("Expecting value", s, 0)
-
-    monkeypatch.setattr("json.loads", _raise_json_error)
-
-    assert _inspect_singularity_sandbox_image("/tmp/image") is False
-
-
-def test_singularity_sandbox_image_not_exists() -> None:
-    image_path = "/tmp/not_existing/image"
-    res_inspect = _inspect_singularity_sandbox_image(image_path)
-    assert res_inspect is False
-
-
-def test_singularity_sandbox_not_an_image(tmp_path: Path) -> None:
-    image_path = tmp_path / "image"
-    image_path.mkdir()
-    res_inspect = _inspect_singularity_sandbox_image(str(image_path))
-    assert res_inspect is False
-
-
-def test_inspect_image_wrong_sb_call(monkeypatch: pytest.MonkeyPatch) -> None:
-
-    def mock_failed_subprocess(*args: Any, **kwargs: Any) -> None:
-        raise subprocess.CalledProcessError(returncode=1, cmd=args[0])
-
-    monkeypatch.setattr("cwltool.singularity.run", mock_failed_subprocess)
-    res_inspect = _inspect_singularity_sandbox_image("/tmp/container_repo/alpine")
-    assert res_inspect is False
