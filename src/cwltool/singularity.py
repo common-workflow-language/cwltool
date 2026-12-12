@@ -2,7 +2,6 @@
 
 import copy
 import hashlib
-import json
 import logging
 import os
 import os.path
@@ -12,12 +11,11 @@ import sys
 import threading
 from collections.abc import Callable, MutableMapping, MutableSequence
 from pathlib import Path
-from subprocess import check_call, check_output, run  # nosec
+from subprocess import check_call, check_output  # nosec
 from typing import cast
 
 from cwl_utils.image_puller import SingularityImagePuller
 from cwl_utils.types import CWLDirectoryType, CWLFileType, CWLObjectType
-from mypy_extensions import mypyc_attr
 from packaging.version import Version
 from schema_salad.sourceline import SourceLine
 from schema_salad.utils import json_dumps
@@ -154,28 +152,12 @@ def is_version_3_10_or_newer() -> bool:
     return version >= Version("3.10")
 
 
-@mypyc_attr(allow_interpreted_subclasses=True)
-def _inspect_singularity_sandbox_image(path: str) -> bool:
-    """Inspect singularity sandbox image to be sure it is not an empty directory."""
-    cmd = [
-        "singularity",
-        "inspect",
-        "--json",
-        path,
-    ]
-    try:
-        result = run(cmd, capture_output=True, text=True)  # nosec
-    except Exception:
+def _is_sandbox_image(path: str | Path) -> bool:
+    """Detect if a given path is a singularity sandbox image."""
+    if not os.path.isdir(path):
         return False
 
-    if result.returncode == 0:
-        try:
-            output = json.loads(result.stdout)
-        except json.JSONDecodeError:
-            return False
-        if output.get("data", {}).get("attributes", {}):
-            return True
-    return False
+    return os.path.isdir(os.path.join(path, ".singularity.d"))
 
 
 class SingularityCommandLineJob(ContainerCommandLineJob):
@@ -302,9 +284,7 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
             # See if we've been pointed directly to a sandbox. If so, we will
             # need to skip anything to do with SIF files.
             sandbox_image_path = os.path.join(sandbox_base_path, req)
-            if os.path.isdir(sandbox_image_path) and _inspect_singularity_sandbox_image(
-                sandbox_image_path
-            ):
+            if _is_sandbox_image(sandbox_image_path):
                 _logger.info(
                     "Using local Singularity sandbox image found in %s",
                     sandbox_image_path,
