@@ -152,6 +152,14 @@ def is_version_3_10_or_newer() -> bool:
     return version >= Version("3.10")
 
 
+def _is_sandbox_image(path: str | Path) -> bool:
+    """Detect if a given path is a singularity sandbox image."""
+    if not os.path.isdir(path):
+        return False
+
+    return os.path.isdir(os.path.join(path, ".singularity.d"))
+
+
 class SingularityCommandLineJob(ContainerCommandLineJob):
     def __init__(
         self,
@@ -276,7 +284,7 @@ class SingularityCommandLineJob(ContainerCommandLineJob):
             # See if we've been pointed directly to a sandbox. If so, we will
             # need to skip anything to do with SIF files.
             sandbox_image_path = os.path.join(sandbox_base_path, req)
-            if os.path.isdir(os.path.join(sandbox_image_path, ".singularity.d")):
+            if _is_sandbox_image(sandbox_image_path):
                 _logger.info(
                     "Using local Singularity sandbox image found in %s",
                     sandbox_image_path,

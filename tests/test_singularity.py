@@ -11,6 +11,7 @@ from cwltool.main import main
 from cwltool.singularity import (
     _IMAGES,
     _IMAGES_LOCK,
+    _is_sandbox_image,
 )
 
 from .util import (
@@ -550,5 +551,29 @@ def test_singularity_sandbox_image_detection(tmp_path: Path) -> None:
     if build.returncode == 0:
         # cwltool recognizes an unpacked sandbox image by its .singularity.d metadata directory
         assert (image_path / ".singularity.d").is_dir()
+        assert _is_sandbox_image(str(image_path))
     else:
         pytest.skip(f"singularity sandbox image build didn't worked: {build.stderr}")
+
+
+def test_singularity_sandbox_image_not_exists() -> None:
+    image_path = "/tmp/not_existing/image"
+    assert not _is_sandbox_image(image_path)
+
+
+def test_singularity_sandbox_image_file(tmp_path: Path) -> None:
+    image_path = tmp_path / "image.sif"
+    image_path.write_text("not a dir")
+    assert not _is_sandbox_image(image_path)
+
+
+def test_singularity_sandbox_not_an_image(tmp_path: Path) -> None:
+    image_path = tmp_path / "image"
+    image_path.mkdir()
+    assert not _is_sandbox_image(image_path)
+
+
+def test_singularity_sandbox_minimal(tmp_path: Path) -> None:
+    image_path = tmp_path / "image"
+    (image_path / ".singularity.d").mkdir(parents=True)
+    assert _is_sandbox_image(image_path)
