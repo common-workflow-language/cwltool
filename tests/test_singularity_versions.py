@@ -10,6 +10,7 @@ from cwltool.singularity import (
     is_version_2_6,
     is_version_3_1_or_newer,
     is_version_3_4_or_newer,
+    is_version_3_10_or_newer,
     is_version_3_or_newer,
 )
 
@@ -62,6 +63,7 @@ def test_version_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         assert is_version_3_or_newer()
         assert is_version_3_1_or_newer()
         assert is_version_3_4_or_newer()
+        assert not is_version_3_10_or_newer()
 
     with monkeypatch.context() as m:
         dummy_check_output(m, "apptainer", "0.0.1")
@@ -71,6 +73,7 @@ def test_version_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         assert not is_version_3_or_newer()
         assert not is_version_3_1_or_newer()
         assert not is_version_3_4_or_newer()
+        assert not is_version_3_10_or_newer()
 
     with monkeypatch.context() as m:
         dummy_check_output(m, "singularity", "0.0.1")
@@ -80,6 +83,7 @@ def test_version_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         assert not is_version_3_or_newer()
         assert not is_version_3_1_or_newer()
         assert not is_version_3_4_or_newer()
+        assert not is_version_3_10_or_newer()
 
     with monkeypatch.context() as m:
         dummy_check_output(m, "singularity", "0.1")
@@ -89,6 +93,7 @@ def test_version_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         assert not is_version_3_or_newer()
         assert not is_version_3_1_or_newer()
         assert not is_version_3_4_or_newer()
+        assert not is_version_3_10_or_newer()
 
     with monkeypatch.context() as m:
         dummy_check_output(m, "singularity", "2.6")
@@ -98,6 +103,7 @@ def test_version_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         assert not is_version_3_or_newer()
         assert not is_version_3_1_or_newer()
         assert not is_version_3_4_or_newer()
+        assert not is_version_3_10_or_newer()
 
     with monkeypatch.context() as m:
         dummy_check_output(m, "singularity", "3.0")
@@ -107,6 +113,7 @@ def test_version_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         assert is_version_3_or_newer()
         assert not is_version_3_1_or_newer()
         assert not is_version_3_4_or_newer()
+        assert not is_version_3_10_or_newer()
 
     with monkeypatch.context() as m:
         dummy_check_output(m, "singularity", "3.1")
@@ -116,6 +123,7 @@ def test_version_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         assert is_version_3_or_newer()
         assert is_version_3_1_or_newer()
         assert not is_version_3_4_or_newer()
+        assert not is_version_3_10_or_newer()
 
     with monkeypatch.context() as m:
         dummy_check_output(m, "singularity", "3.4")
@@ -125,6 +133,7 @@ def test_version_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         assert is_version_3_or_newer()
         assert is_version_3_1_or_newer()
         assert is_version_3_4_or_newer()
+        assert not is_version_3_10_or_newer()
 
     with monkeypatch.context() as m:
         dummy_check_output(m, "singularity", "3.6.3")
@@ -134,3 +143,34 @@ def test_version_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         assert is_version_3_or_newer()
         assert is_version_3_1_or_newer()
         assert is_version_3_4_or_newer()
+        assert not is_version_3_10_or_newer()
+
+    with monkeypatch.context() as m:
+        dummy_check_output(m, "singularity", "3.10")
+        reset_singularity_version_cache(m)
+        assert not is_apptainer_1_or_newer()
+        assert not is_version_2_6()
+        assert is_version_3_or_newer()
+        assert is_version_3_1_or_newer()
+        assert is_version_3_4_or_newer()
+        assert is_version_3_10_or_newer()
+
+    with monkeypatch.context() as m:
+        dummy_check_output(m, "singularity", "3.11.4")
+        reset_singularity_version_cache(m)
+        assert is_version_3_10_or_newer()
+
+    with monkeypatch.context() as m:
+        dummy_check_output(m, "singularity-ce", "3.9.9")
+        reset_singularity_version_cache(m)
+        assert not is_version_3_10_or_newer()
+
+    with monkeypatch.context() as m:
+        dummy_check_output(m, "singularity-ce", "3.10.0")
+        reset_singularity_version_cache(m)
+        assert is_version_3_10_or_newer()
+
+    with monkeypatch.context() as m:
+        dummy_check_output(m, "apptainer", "1.1.0")
+        reset_singularity_version_cache(m)
+        assert not is_version_3_10_or_newer()
