@@ -44,3 +44,7 @@ The `make` commands below can help you to install the dependencies, format and t
 - `make remove_unused_imports` will remove any unneeded `import` statements
 - `make flake8` will catch format issues that `make format` cannot fix automatically
 
+# Useful testing notes
+- `tox -e py314-unit -- tests/test_tmpdir.py::test_docker_tmpdir_prefix` to run a single unit test
+- To get logs for a test, edit `loghandler.py` and change the `_logger.setLevel()` call to the desired log level, then run the test.
+

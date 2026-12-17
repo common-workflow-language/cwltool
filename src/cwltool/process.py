@@ -284,6 +284,8 @@ def stage_files(
         fixed, or if a file would be staged to a target that is out of bounds.
     """
 
+    _logger.debug("Staging files")
+
     def stage_symlink(resolved: str, target: str, _writable: bool) -> None:
         """
         Make a symlink at target that points to resolved.
@@ -294,8 +296,10 @@ def stage_files(
         """
         if not os.path.exists(os.path.dirname(target)):
             os.makedirs(os.path.dirname(target))
+            _logger.debug("Made directory: %s", os.path.dirname(target))
         if os.path.abspath(resolved) != os.path.abspath(target):
             os.symlink(resolved, target)
+            _logger.debug("Made link: %s", target)
 
     if stage_func is None:
         # Default to symlinking
@@ -327,6 +331,7 @@ def stage_files(
     # refresh the items, since we may have updated the pathmapper due to file name clashes
     items = pathmapper.items() if recursive else pathmapper.items_exclude_children()
     for key, entry in list(items):
+        _logger.debug("Path mapper entry: %s", entry)
         if not entry.staged:
             continue
         if require_in is not None and not Path(entry.target).is_relative_to(require_in):
@@ -353,6 +358,7 @@ def stage_files(
                 # Create a directory
                 copy_path = temp_resolved_for_target(entry.target)
                 os.makedirs(copy_path)
+                _logger.debug("Made directory: %s", copy_path)
                 pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
                 stage_func(copy_path, entry.target, False)
             case "WritableFile" if not ignore_writable:
@@ -363,6 +369,7 @@ def stage_files(
                     # Make a writable copy
                     copy_path = temp_resolved_for_target(entry.target)
                     shutil.copy(entry.resolved, copy_path)
+                    _logger.debug("Copied file: %s", copy_path)
                     ensure_writable(copy_path)
                     pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
                     stage_func(copy_path, entry.target, True)
@@ -376,9 +383,11 @@ def stage_files(
                     if entry.resolved.startswith("_:"):
                         # Make a writable directory from scratch
                         os.makedirs(copy_path)
+                        _logger.debug("Made directory: %s", copy_path)
                     else:
                         # Make a writable copy
                         shutil.copytree(entry.resolved, copy_path)
+                        _logger.debug("Copied directory: %s", copy_path)
                         ensure_writable(copy_path, include_root=True)
                     # Record update
                     pathmapper.update(key, copy_path, entry.target, entry.type, entry.staged)
@@ -391,6 +400,7 @@ def stage_files(
                         new.write(cast(str, secret_store.retrieve(entry.resolved)))
                     else:
                         new.write(entry.resolved)
+                    _logger.debug("Made file: %s", copy_path)
                 if etype == "CreateFile":
                     ensure_non_writable(copy_path)
                 else:  # it is a "CreateWritableFile"

@@ -651,7 +651,7 @@ class MountPlan:
     Class representing a plan for how to mount things into a container.
     """
 
-   
+
     def __init__(self) -> None:
         """
         Make a new empty plan.
@@ -714,7 +714,7 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
         Get arguments for mounting something in the container.
 
         The mounted thing is required to exist before the container is started.
-        
+
         This is a helper for implementing more specific methods, which a user
         should be calling instead.
         """
@@ -733,8 +733,8 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
             "override variables set in the container. This may break the "
             "container, be non-portable, and/or affect reproducibility."
         )
-    
-   
+
+
     def make_temp_path_for(self, tmpdir_prefix: str, in_container_path: str) -> str:
         """
         Return the out-of-container path where we would put a temporary file we
@@ -754,6 +754,7 @@ class ContainerCommandLineJob(JobBase, metaclass=ABCMeta):
                 create_tmp_dir(tmpdir_prefix),
                 os.path.basename(in_container_path),
             )
+            _logger.debug("Created location for temporary file %s", new_file)
             return new_file
 
     def run(
