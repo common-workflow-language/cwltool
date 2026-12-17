@@ -558,6 +558,7 @@ def test_docker_tmpdir_prefix(tmp_path: Path) -> None:
         INTERNAL_VERSION,
         "docker",
     )
+
     job = DockerCommandLineJob(builder, {}, default_make_path_mapper, [], [], "")
 
     # Map a file that will be created
@@ -571,15 +572,10 @@ def test_docker_tmpdir_prefix(tmp_path: Path) -> None:
 
     runtime = job.create_runtime("ubuntu", dict(), runtime_context)
 
-    # This should have created one file in a temp directory with the appropriate prefix
-    children = sorted((tmp_path / "3").glob("ttmp*"))
-    assert len(children) == 1
-    subdir = tmp_path / "3" / children[0]
-    # And we should see a file named after the target file name in there.
-    assert len(sorted(subdir.glob("*"))) == 1
-    assert (subdir / "foo").exists()
-
-    # TODO: Should we also separately test the generate path mapper?
+    # This should have created one file named foo in a temp directory with the appropriate prefix.
+    # But there might be other temp directories created, so look for this one.
+    foos = sorted((tmp_path / "3").glob("ttmp*/foo"))
+    assert len(foos) == 1
 
 def test_runtimeContext_respects_tmpdir_prefix(tmp_path: Path) -> None:
     """Test that RuntimeContext helper methods respects tmpdir_prefix."""
