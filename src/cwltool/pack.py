@@ -25,7 +25,7 @@ def _cwl_values(d: MutableMapping[str, Any]) -> Iterator[Any]:
     e.g. hints from non-CWL namespaces are deliberately excluded.
     """
     for key in sorted(d):
-        if ":" in key: # part of another non-CWL namespace
+        if ":" in key:  # part of another non-CWL namespace
             continue
         value = d[key]
         if key == "hints" and isinstance(value, MutableSequence):
