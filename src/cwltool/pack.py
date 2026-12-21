@@ -2,7 +2,7 @@
 
 import copy
 import urllib
-from collections.abc import Callable, MutableMapping, MutableSequence
+from collections.abc import Callable, Iterator, MutableMapping, MutableSequence
 from typing import Any, Optional, Union, cast
 
 from cwl_utils.types import CWLObjectType, CWLOutputType
@@ -16,6 +16,25 @@ from .process import shortname, uniquename
 from .update import ORDERED_VERSIONS, ORIGINAL_CWLVERSION, update
 
 LoadRefType = Callable[[Optional[str], str], ResolveType]
+
+
+def _cwl_values(d: MutableMapping[str, Any]) -> Iterator[Any]:
+    """
+    Get the values of an object containing CWL fields, in the order of their fields.
+
+    e.g. hints from non-CWL namespaces are deliberately excluded.
+    """
+    for key in sorted(d):
+        if ":" in key:  # part of another non-CWL namespace
+            continue
+        value = d[key]
+        if key == "hints" and isinstance(value, MutableSequence):
+            value = [
+                hint
+                for hint in value
+                if not (isinstance(hint, MutableMapping) and ":" in str(hint.get("class")))
+            ]
+        yield value
 
 
 def find_run(
@@ -101,9 +120,9 @@ def import_embed(
                         seen.add(this)
                         break
 
-        for k in sorted(d.keys()):
+        for value in _cwl_values(d):
             import_embed(
-                cast(MutableSequence[CWLObjectType] | CWLObjectType | CWLOutputType, d[k]), seen
+                cast(MutableSequence[CWLObjectType] | CWLObjectType | CWLOutputType, value), seen
             )
 
 
