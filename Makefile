@@ -24,7 +24,7 @@ MODULE=cwltool
 
 # `SHELL=bash` doesn't work for some, so don't use BASH-isms like
 # `[[` conditional expressions.
-PYSOURCES=$(wildcard src/${MODULE}/**.py src/cwltool/cwlprov/*.py tests/*.py tests/cwl-conformance/*.py) setup.py
+PYSOURCES=$(wildcard src/${MODULE}/**.py src/cwltool/cwlprov/*.py src/cwltool/tests/*.py src/cwltool/tests/cwl-conformance/*.py) setup.py
 DEBDEVPKGS=pep8 python-autopep8 pylint python-coverage pydocstyle sloccount \
 	   python-flake8 python-mock shellcheck
 
@@ -78,7 +78,7 @@ docs: FORCE
 
 ## clean                  : clean up all temporary / machine-generated files
 clean: FORCE
-	rm -f src/${MODULE}/*.pyc tests/*.pyc *.so src/${MODULE}/*.so src/cwltool/cwlprov/*.so
+	rm -f src/${MODULE}/*.pyc src/${MODULE}/tests/*.pyc *.so src/${MODULE}/*.so src/cwltool/cwlprov/*.so
 	rm -Rf src/${MODULE}/__pycache__/
 	rm -Rf build
 	rm -Rf .coverage
@@ -115,10 +115,10 @@ codespell-fix:
 
 ## format                 : check/fix all code indentation and formatting (runs black)
 format:
-	black --exclude src/cwltool/schemas setup.py src/cwltool tests mypy-stubs
+	black --exclude src/cwltool/schemas setup.py src/cwltool src/cwltool/tests mypy-stubs
 
 format-check:
-	black --diff --check --exclude src/cwltool/schemas setup.py src/cwltool tests mypy-stubs
+	black --diff --check --exclude src/cwltool/schemas setup.py src/cwltool src/cwltool/tests mypy-stubs
 
 ## pylint                 : run static code analysis on Python code
 pylint: $(PYSOURCES)

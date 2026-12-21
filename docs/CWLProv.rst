@@ -6,7 +6,7 @@ a folder, including intermediate values:
 
 .. code-block:: sh
 
-    cwltool --provenance revsort-run-1/ tests/wf/revsort.cwl tests/wf/revsort-job.json
+    cwltool --provenance revsort-run-1/ src/cwltool/tests/wf/revsort.cwl src/cwltool/tests/wf/revsort-job.json
 
 Who executed the workflow?
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -19,7 +19,7 @@ Optional parameters are available to capture information about *who* executed th
       --full-name "Alice W Land" \
       --enable-user-provenance --enable-host-provenance \
       --provenance revsort-run-1/ \
-      tests/wf/revsort.cwl tests/wf/revsort-job.json
+      src/cwltool/tests/wf/revsort.cwl src/cwltool/tests/wf/revsort-job.json
 
 These parameters are opt-in as they track person-identifiable information. 
 The options ``--enable-user-provenance`` and ``--enable-host-provenance`` will

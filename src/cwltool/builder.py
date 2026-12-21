@@ -588,9 +588,7 @@ class Builder(HasReqsHints):
         match value:
             case {"class": "File" | "Directory" as class_name, **rest}:
                 if "path" not in rest:
-                    raise WorkflowException(
-                        '{} object missing "path": {}'.format(class_name, value)
-                    )
+                    raise WorkflowException(f'{class_name} object missing "path": {value}')
                 return str(rest["path"])
             case ScalarFloat():
                 rep = RoundTripRepresenter()

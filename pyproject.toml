@@ -71,10 +71,10 @@ dev = [
 
 [tool.pytest]
 addopts = ["--numprocesses=logical", "--dist=worksteal", "--report-chars=sfE", "--import-mode=importlib"]
-testpaths = ["tests"]
+testpaths = ["src/cwltool/tests"]
 
 [tool.cibuildwheel]
-test-sources = ["pyproject.toml", "tests"]
+test-sources = ["pyproject.toml", "src/cwltool/tests"]
 test-command = "python -m pytest --junitxml={project}/test-results/junit_$(python -V | awk '{print $2}')_${AUDITWHEEL_PLAT}.xml -k 'not (test_bioconda or test_env_filtering or test_udocker)'"
 test-groups = ["test"]
 build-verbosity = 1

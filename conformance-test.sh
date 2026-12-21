@@ -149,7 +149,7 @@ export CWLTOOL_OPTIONS
 echo CWLTOOL_OPTIONS="${CWLTOOL_OPTIONS}"
 
 # Run test
-cp "${SCRIPT_DIRECTORY}/tests/cwl-conformance/cwltool-conftest.py" "$(dirname "${CONFORMANCE_TEST}")/conftest.py"
+cp "${SCRIPT_DIRECTORY}/src/cwltool/tests/cwl-conformance/cwltool-conftest.py" "$(dirname "${CONFORMANCE_TEST}")/conftest.py"
 bash -c "cd ${TMP_DIR} && ${TEST_COMMAND}"
 RETURN_CODE=$?
 
