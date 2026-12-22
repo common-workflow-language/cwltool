@@ -9,9 +9,9 @@ from cwltool.builder import Builder
 from cwltool.command_line_tool import default_make_path_mapper
 from cwltool.context import LoadingContext, RuntimeContext
 from cwltool.cuda import cuda_version_and_device_count
+from cwltool.docker import DockerCommandLineJob, PodmanCommandLineJob
 from cwltool.errors import WorkflowException
 from cwltool.job import CommandLineJob
-from cwltool.docker import DockerCommandLineJob, PodmanCommandLineJob
 from cwltool.load_tool import load_tool
 from cwltool.main import main
 from cwltool.process import use_custom_schema

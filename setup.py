@@ -86,8 +86,10 @@ if USE_MYPYC:
     everything = [
         os.path.join("src/cwltool", x) for x in _find_package_data("src/cwltool", ["*.py"])
     ]
+    # Skip the tests
+    non_test_targets = [x for x in everything if "src/cwltool/tests" not in x]
     # Strip out anything in our skiplist
-    mypyc_targets = [x for x in everything if x not in mypyc_skiplist]
+    mypyc_targets = [x for x in non_test_targets if x not in mypyc_skiplist]
 
     mypyc_targets.sort()
 

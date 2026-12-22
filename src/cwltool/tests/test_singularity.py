@@ -8,11 +8,7 @@ from pathlib import Path
 import pytest
 
 from cwltool.main import main
-from cwltool.singularity import (
-    _IMAGES,
-    _IMAGES_LOCK,
-    _is_sandbox_image,
-)
+from cwltool.singularity import _IMAGES, _IMAGES_LOCK, _is_sandbox_image
 
 from .util import (
     get_data,

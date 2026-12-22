@@ -453,8 +453,8 @@ job. It could executed from the cwltool root using a dependency resolvers
 configuration file such as the above one using the command::
 
   cwltool --beta-dependency-resolvers-configuration /path/to/dependency-resolvers-conf.yml \
-      tests/seqtk_seq.cwl \
-      tests/seqtk_seq_job.json
+      src/cwltool/tests/seqtk_seq.cwl \
+      src/cwltool/tests/seqtk_seq_job.json
 
 This example demonstrates both that cwltool can leverage
 existing software installations and also handle workflows with dependencies
@@ -474,13 +474,13 @@ The cwltool source code repository's test directory is setup with a very simple
 directory that defines a set of "Galaxy  packages" (but really just defines one
 package named ``random-lines``). The directory layout is simply::
 
-  tests/test_deps_env/
+  src/cwltool/tests/test_deps_env/
     random-lines/
       1.0/
         env.sh
 
 If the ``galaxy_packages`` plugin is enabled and pointed at the
-``tests/test_deps_env`` directory in cwltool's root and a ``SoftwareRequirement``
+``src/cwltool/tests/test_deps_env`` directory in cwltool's root and a ``SoftwareRequirement``
 such as the following is encountered.
 
 .. code:: yaml
@@ -500,16 +500,16 @@ This is a full example that works since resolving "Galaxy packages" has no
 external requirements. Try it out by executing the following command from cwltool's
 root directory::
 
-  cwltool --beta-dependency-resolvers-configuration tests/test_deps_env_resolvers_conf.yml \
-      tests/random_lines.cwl \
-      tests/random_lines_job.json
+  cwltool --beta-dependency-resolvers-configuration src/cwltool/tests/test_deps_env_resolvers_conf.yml \
+      src/cwltool/tests/random_lines.cwl \
+      src/cwltool/tests/random_lines_job.json
 
 The resolvers configuration file in the above example was simply:
 
 .. code:: yaml
 
   - type: galaxy_packages
-    base_path: ./tests/test_deps_env
+    base_path: ./src/cwltool/tests/test_deps_env
 
 It is possible that the ``SoftwareRequirement`` s in a given CWL tool will not
 match the module names for a given cluster. Such requirements can be re-mapped
@@ -519,15 +519,15 @@ demonstrate this using `galaxy_packages,` but the concepts apply equally well
 to Environment Modules or Conda packages (described below), for instance.
 
 So consider the resolvers configuration file.
-(`tests/test_deps_env_resolvers_conf_rewrite.yml`):
+(`src/cwltool/tests/test_deps_env_resolvers_conf_rewrite.yml`):
 
 .. code:: yaml
 
   - type: galaxy_packages
-    base_path: ./tests/test_deps_env
-    mapping_files: ./tests/test_deps_mapping.yml
+    base_path: ./src/cwltool/tests/test_deps_env
+    mapping_files: ./src/cwltool/tests/test_deps_mapping.yml
 
-And the corresponding mapping configuration file (`tests/test_deps_mapping.yml`):
+And the corresponding mapping configuration file (`src/cwltool/tests/test_deps_mapping.yml`):
 
 .. code:: yaml
 
@@ -544,9 +544,9 @@ version ``1.0``. cwltool has such a test tool called ``random_lines_mapping.cwl`
 that contains such a source ``SoftwareRequirement``. To try out this example with
 mapping, execute the following command from the cwltool root directory::
 
-  cwltool --beta-dependency-resolvers-configuration tests/test_deps_env_resolvers_conf_rewrite.yml \
-      tests/random_lines_mapping.cwl \
-      tests/random_lines_job.json
+  cwltool --beta-dependency-resolvers-configuration src/cwltool/tests/test_deps_env_resolvers_conf_rewrite.yml \
+      src/cwltool/tests/random_lines_mapping.cwl \
+      src/cwltool/tests/random_lines_job.json
 
 The previous examples demonstrated leveraging existing infrastructure to
 provide requirements for CWL tools. If instead a real package manager is used
@@ -567,7 +567,7 @@ development ecosystem can be enabled by simply passing cwltool the
 With this, we can use the seqtk example above without Docker or any externally managed services - cwltool should install everything it needs
 and create an environment for the tool. Try it out with the following command::
 
-  cwltool --beta-conda-dependencies tests/seqtk_seq.cwl tests/seqtk_seq_job.json
+  cwltool --beta-conda-dependencies src/cwltool/tests/seqtk_seq.cwl src/cwltool/tests/seqtk_seq_job.json
 
 The CWL specification allows URIs to be attached to ``SoftwareRequirement`` s
 that allow disambiguation of package names. If the mapping files described above
@@ -590,7 +590,7 @@ use and then specify a specific Conda package as follows:
 
 The example can be executed using the command::
 
-  cwltool --beta-conda-dependencies tests/seqtk_seq_wrong_name.cwl tests/seqtk_seq_job.json
+  cwltool --beta-conda-dependencies src/cwltool/tests/seqtk_seq_wrong_name.cwl src/cwltool/tests/seqtk_seq_job.json
 
 The plugin framework for managing the resolution of these software requirements
 as maintained as part of `galaxy-tool-util <https://github.com/galaxyproject/galaxy/tree/dev/packages/tool_util>`__ - a small,
@@ -739,7 +739,7 @@ List of all environment can be seen using:
 and running a specific test env using:
 ``tox run -e <env name>``
 and additionally run a specific test using this format:
-``tox run -e py310-unit -- -v tests/test_examples.py::test_scandeps``
+``tox run -e py310-unit -- -v src/cwltool/tests/test_examples.py::test_scandeps``
 
 -  Running the entire suite of CWL conformance tests:
 

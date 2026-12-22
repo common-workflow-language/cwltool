@@ -12,4 +12,4 @@ exclude_lines =
     if TYPE_CHECKING:
 ignore_errors = True
 omit =
-    src/tests/*
+    src/cwltool/tests/*
