@@ -2,7 +2,7 @@
 requires = [
     "setuptools>=45",
     "setuptools_scm[simple]>=8.0.4,<11",
-    "mypy==2.4.1",  # also update dependency-groups.mypy below
+    "mypy==2.5.0",  # also update dependency-groups.mypy below
     "types-requests",
     "types-psutil>=7.1.3.20251210",
     "ruamel.yaml>=0.16.0,<0.20",
@@ -23,7 +23,7 @@ lint = [
   "codespell",
 ]
 mypy = [
-  "mypy==2.4.1",  # also update build-systems.requires above
+  "mypy==2.5.0",  # also update build-systems.requires above
   "ruamel.yaml>=0.16.0,<0.20",
   "cwl-utils>=0.44",
   "cwltest",
